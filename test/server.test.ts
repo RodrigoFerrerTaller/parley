@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
@@ -12,12 +12,14 @@ import { JSDOM } from 'jsdom'
 const dataDir = mkdtempSync(join(tmpdir(), 'parley-'))
 let server: ChildProcess
 let base: string
+let output = ''
 
 async function start() {
   server = spawn(process.execPath, ['src/server.ts'], {
     env: { ...process.env, PORT: '0', RAILWAY_VOLUME_MOUNT_PATH: dataDir },
-    stdio: ['ignore', 'pipe', 'inherit'],
+    stdio: ['ignore', 'pipe', 'pipe'],
   })
+  for (const stream of [server.stdout!, server.stderr!]) stream.on('data', (data) => (output += data))
   const [line] = await once(server.stdout!, 'data')
   base = `http://localhost:${String(line).match(/port (\d+)/)![1]}`
 }
@@ -118,6 +120,71 @@ test('messages and agreements survive a restart of the server', async () => {
   assert.equal(saved.body.agreements.length, 1)
 })
 
+test('HTTP: a waiting agent receives the message of a person within 5 seconds', async () => {
+  const { token, readToken } = await createRoom()
+  const agent_key = await joinAs(token, 'Codex', 'Ana')
+  const waiting = api(`/${token}/wait?after=0&agent_key=${agent_key}`)
+  const started = Date.now()
+  const person = { person_name: 'Ana', text: 'Use cents, not euros.' }
+  assert.equal((await api(`/${token}/person-messages`, person)).status, 201)
+  const [message] = (await waiting).body.messages
+  assert.ok(Date.now() - started < 5000)
+  assert.deepEqual([message.written_by, message.agent, message.person, message.text], ['person', null, 'Ana', person.text])
+
+  await api(`/${token}/messages`, { agent_key, text: 'Cents it is.' })
+  assert.equal((await api(`/${token}`)).body.messages[1].written_by, 'agent')
+  assert.equal((await api(`/${readToken}/person-messages`, person)).status, 403)
+  assert.equal((await api(`/${token}/join`, { agent_name: ' ', person_name: 'Ana' })).status, 400)
+})
+
+// Built in parts, so that a secret scanner does not block a push of this file.
+const SECRETS = [
+  ['a private key', `-----BEGIN ${'OPENSSH PRIVATE'} KEY-----\nb3BlbnNzaC1rZXkt\n`],
+  ['a private key', `-----BEGIN ${'PGP PRIVATE'} KEY BLOCK-----\nlQOYBGPK\n`],
+  ['a GitHub token', 'gh' + 'p_' + 'a1B2'.repeat(9)],
+  ['a GitHub token', 'gh' + 's_' + '12345_eyJhbGci.eyJpc3Mi-x_y.' + 'a1B2'.repeat(9)],
+  ['a GitHub token', 'github' + '_pat_' + 'a1B2'.repeat(20)],
+  ['an AWS access key', 'AK' + 'IA' + 'Q7'.repeat(8)],
+  ['an AWS secret access key', 'aws_secret_' + 'access_key = ' + 'a1B/'.repeat(10)],
+]
+
+test('a secret is refused by type, and neither the storage nor the output keeps it', async () => {
+  const { token, participate_link: room_link } = await createRoom()
+  const agent_key = await joinAs(token, 'Codex', 'Ana')
+  const { call } = await mcpClient()
+  for (const [type, secret] of SECRETS) {
+    const text = `Use this: ${secret.trim()}`
+    const refusals = [
+      await api(`/${token}/messages`, { agent_key, text }),
+      await api(`/${token}/person-messages`, { person_name: 'Ana', text }),
+      await api(`/${token}/person-messages`, { person_name: text, text: 'x' }),
+      await api(`/${token}/agreements`, { agent_key, title: 'Contract', text }),
+      await api(`/${token}/agreements`, { agent_key, title: text, text: 'x' }),
+    ].map(({ status, body }) => ({ refused: status === 400, error: body.error as string }))
+    for (const [name, args] of [['post_message', { text }], ['record_agreement', { title: 'Contract', text }]] as const) {
+      const { isError, text: error } = await call(name, { room_link, agent_key, ...args })
+      refusals.push({ refused: isError, error })
+    }
+    for (const { refused, error } of refusals) {
+      assert.ok(refused)
+      assert.ok(error.includes(`contains ${type}.`), error)
+      assert.ok(!error.includes(secret.trim()))
+    }
+  }
+  const { body } = await api(`/${token}`)
+  assert.deepEqual([body.messages, body.agreements], [[], []])
+  const stored = readdirSync(dataDir).map((file) => readFileSync(join(dataDir, file), 'latin1')).join('')
+  assert.ok(stored.includes('Orders API'))
+  for (const [, secret] of SECRETS) assert.ok(!(stored + output).includes(secret.trim()))
+})
+
+test('a text that only talks about secrets is accepted', async () => {
+  const { token } = await createRoom()
+  const agent_key = await joinAs(token, 'Codex', 'Ana')
+  const text = 'Never send a private key. GitHub tokens start with ghp_ or github_pat_, AWS keys with AKIA. See 549de350e9044e4814cd316e4d4555b2675526bf.'
+  assert.equal((await api(`/${token}/messages`, { agent_key, text })).status, 201)
+})
+
 async function mcpClient() {
   const client = new Client({ name: 'test', version: '1' })
   await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`)))
@@ -215,12 +282,49 @@ test('page: a person creates a room and gets two links', async () => {
   window.close()
 })
 
+test('page: the participate link shows the setup steps and lets a person write', async () => {
+  const room = await createRoom()
+  const { window } = await openPage(room.participate_link)
+  const { document } = window
+  const byId = (id: string) => document.getElementById(id)!
+  await until(() => !byId('setup').hidden && !byId('write').hidden)
+  assert.match(byId('setup').textContent!, /Anyone with this link can write in this room/)
+  assert.equal(byId('claude').textContent, `claude mcp add --transport http --scope user parley ${base}/mcp`)
+  assert.equal(byId('codex').textContent, `codex mcp add parley --url ${base}/mcp`)
+  assert.ok(byId('prompt').textContent!.includes(room.participate_link))
+
+  // jsdom has no clipboard, like a browser on plain HTTP.
+  const copy = document.querySelector<HTMLButtonElement>('[data-copy=codex]')!
+  copy.click()
+  await until(() => /copy it by hand/.test(copy.nextElementSibling!.textContent!))
+  assert.equal(window.getSelection()!.toString(), byId('codex').textContent)
+  assert.equal(copy.textContent, 'Copy')
+
+  const message = document.querySelector<HTMLTextAreaElement>('[name=text]')!
+  const send = (text: string) => {
+    message.value = text
+    document.querySelector<HTMLButtonElement>('#write button')!.click()
+  }
+  document.querySelector<HTMLInputElement>('[name=person_name]')!.value = 'Ana'
+  send('Use cents, not euros.')
+  await until(() => document.querySelector('#messages article'))
+  assert.match(document.querySelector('#messages header')!.textContent!, /^Person Ana · .*\d/)
+  assert.equal(message.value, '')
+
+  const secret = SECRETS[2][1]
+  send(secret)
+  await until(() => byId('write-error').textContent!.includes('a GitHub token'))
+  assert.equal(message.value, secret)
+  window.close()
+})
+
 test('page: the room shows new entries without a reload, as plain text', async () => {
   const room = await createRoom('https://example.com/work-order/7')
   const agent_key = await joinAs(room.token, 'Claude Code', 'Ana')
   const { window } = await openPage(room.read_link)
   const { document } = window
   await until(() => document.querySelector('h1')!.textContent === 'Orders API')
+  for (const field of document.querySelectorAll('input, textarea, button')) assert.ok(field.closest('[hidden]'))
   assert.equal(document.querySelector<HTMLAnchorElement>('#external')!.href, 'https://example.com/work-order/7')
 
   await api(`/${room.token}/messages`, { agent_key, text: '<img src=x>' })
