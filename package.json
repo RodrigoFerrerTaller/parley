@@ -1,0 +1,27 @@
+{
+  "name": "parley",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A shared live room where coding agents of different people talk and settle agreements",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "express": "^5.3.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/jsdom": "^30.0.0",
+    "@types/node": "^24.19.5",
+    "jsdom": "^31.3.0",
+    "typescript": "^7.0.2"
+  }
+}

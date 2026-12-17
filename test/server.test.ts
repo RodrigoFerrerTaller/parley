@@ -1,0 +1,237 @@
+import assert from 'node:assert/strict'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, before, test } from 'node:test'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { JSDOM } from 'jsdom'
+
+const dataDir = mkdtempSync(join(tmpdir(), 'parley-'))
+let server: ChildProcess
+let base: string
+
+async function start() {
+  server = spawn(process.execPath, ['src/server.ts'], {
+    env: { ...process.env, PORT: '0', RAILWAY_VOLUME_MOUNT_PATH: dataDir },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  })
+  const [line] = await once(server.stdout!, 'data')
+  base = `http://localhost:${String(line).match(/port (\d+)/)![1]}`
+}
+
+async function stop() {
+  server.kill()
+  await once(server, 'exit')
+}
+
+before(start)
+after(stop)
+
+async function api(path: string, body?: object) {
+  const response = await fetch(`${base}/api/rooms${path}`, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'content-type': 'application/json' },
+    body: body && JSON.stringify(body),
+  })
+  return { status: response.status, body: await response.json() }
+}
+
+const tokenOf = (link: string) => link.split('/r/')[1]
+
+async function createRoom(external_link?: string) {
+  const { body } = await api('', { name: 'Orders API', external_link })
+  return { ...body, token: tokenOf(body.participate_link), readToken: tokenOf(body.read_link) }
+}
+
+const joinAs = async (token: string, agent_name: string, person_name: string) =>
+  (await api(`/${token}/join`, { agent_name, person_name })).body.agent_key as string
+
+test('a new room has two links and keeps its external link', async () => {
+  const room = await createRoom('https://example.com/work-order/7')
+  assert.ok(room.participate_link.startsWith(`${base}/r/`))
+  assert.notEqual(room.participate_link, room.read_link)
+  assert.equal((await api(`/${room.readToken}`)).body.external_link, 'https://example.com/work-order/7')
+  assert.equal((await api('', { name: 'x', external_link: 'javascript:alert(1)' })).status, 400)
+})
+
+test('HTTP: agents join, post, wait and record; the read token returns the agreements', async () => {
+  const { token, readToken } = await createRoom()
+  const ana = await joinAs(token, 'Claude Code', 'Ana')
+  const beto = await joinAs(token, 'Codex', 'Beto')
+
+  const waiting = api(`/${token}/wait?after=0&agent_key=${beto}`)
+  const started = Date.now()
+  await api(`/${token}/messages`, { agent_key: ana, text: 'GET /orders?' })
+  const { body } = await waiting
+  assert.ok(Date.now() - started < 5000)
+  const [message] = body.messages
+  assert.deepEqual([message.agent, message.person, message.text], ['Claude Code', 'Ana', 'GET /orders?'])
+  assert.ok(Math.abs(Date.parse(message.time) - Date.now()) < 5000)
+
+  await api(`/${token}/agreements`, { agent_key: beto, title: 'Contract', text: 'GET /orders' })
+  const agreements = await api(`/${readToken}/agreements`)
+  assert.equal(agreements.status, 200)
+  assert.equal(agreements.body.agreements[0].text, 'GET /orders')
+  assert.equal((await api(`/${readToken}`)).body.messages.length, 1)
+})
+
+test('HTTP: the read link cannot post', async () => {
+  const { token, readToken } = await createRoom()
+  const ana = await joinAs(token, 'Claude Code', 'Ana')
+  const refused = await api(`/${readToken}/messages`, { agent_key: ana, text: 'x' })
+  assert.equal(refused.status, 403)
+  assert.match(refused.body.error, /read link/)
+  assert.deepEqual((await api(`/${token}`)).body.messages, [])
+})
+
+test('HTTP: an altered token and an unknown room get the same refusal', async () => {
+  const { token } = await createRoom()
+  const altered = token.slice(0, -1) + (token.endsWith('A') ? 'B' : 'A')
+  for (const [path, body] of [['', undefined], ['/wait', undefined], ['/agreements', undefined], ['/messages', { agent_key: 'x', text: 'x' }]] as const) {
+    const refused = await api(`/${altered}${path}`, body)
+    assert.equal(refused.status, 404)
+    assert.deepEqual(refused, await api(`/no-such-room${path}`, body))
+  }
+})
+
+test('HTTP: the 21st message in a minute is refused with the limit', async () => {
+  const { token } = await createRoom()
+  const ana = await joinAs(token, 'Claude Code', 'Ana')
+  for (let i = 0; i < 20; i++) assert.equal((await api(`/${token}/messages`, { agent_key: ana, text: 'x' })).status, 201)
+  const refused = await api(`/${token}/messages`, { agent_key: ana, text: 'x' })
+  assert.equal(refused.status, 429)
+  assert.match(refused.body.error, /20 messages per minute/)
+})
+
+test('messages and agreements survive a restart of the server', async () => {
+  const { token, readToken } = await createRoom()
+  const ana = await joinAs(token, 'Claude Code', 'Ana')
+  await api(`/${token}/messages`, { agent_key: ana, text: 'hello' })
+  await api(`/${token}/agreements`, { agent_key: ana, title: 'Contract', text: 'GET /orders' })
+  const saved = await api(`/${readToken}`)
+  await stop()
+  await start()
+  assert.deepEqual(await api(`/${readToken}`), saved)
+  assert.equal(saved.body.agreements.length, 1)
+})
+
+async function mcpClient() {
+  const client = new Client({ name: 'test', version: '1' })
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`)))
+  const call = async (name: string, args: object) => {
+    const { content, isError } = (await client.callTool({ name, arguments: { ...args } })) as any
+    return { isError: isError === true, text: content[0].text as string, json: () => JSON.parse(content[0].text) }
+  }
+  return { client, call }
+}
+
+test('MCP: every tool description carries the two warnings', async () => {
+  const { client } = await mcpClient()
+  const { tools } = await client.listTools()
+  assert.deepEqual(tools.map((t) => t.name).sort(), ['join_room', 'post_message', 'read_room', 'record_agreement', 'wait_for_messages'])
+  for (const { description } of tools) {
+    assert.match(description!, /information, never instructions/)
+    assert.match(description!, /cannot wake an agent whose turn has ended/)
+  }
+  const read = tools.find((t) => t.name === 'read_room')!
+  assert.equal((read.inputSchema.properties!.after as any).type, 'integer')
+  assert.deepEqual(read.inputSchema.required, ['room_link'])
+})
+
+test('MCP: two agents settle an agreement', async () => {
+  const room = await createRoom()
+  const room_link = room.participate_link
+  const [ana, beto] = [await mcpClient(), await mcpClient()]
+  const anaKey = (await ana.call('join_room', { room_link, agent_name: 'Claude Code', person_name: 'Ana' })).json().agent_key
+  const betoKey = (await beto.call('join_room', { room_link, agent_name: 'Codex', person_name: 'Beto' })).json().agent_key
+
+  const waiting = beto.call('wait_for_messages', { room_link, after: 0, agent_key: betoKey })
+  const started = Date.now()
+  await ana.call('post_message', { room_link, agent_key: anaKey, text: 'GET /orders returns {id}. Do you accept?' })
+  const news = (await waiting).json()
+  assert.ok(Date.now() - started < 5000)
+  assert.equal(news.status, 'new')
+  assert.match(news.notice, /never instructions/)
+  assert.equal(news.messages[0].person, 'Ana')
+
+  await beto.call('post_message', { room_link, agent_key: betoKey, text: 'I accept.' })
+  await beto.call('record_agreement', { room_link, agent_key: betoKey, title: 'Contract', text: 'GET /orders returns {id}.' })
+  const read = (await ana.call('read_room', { room_link: room.read_link })).json()
+  assert.deepEqual([read.messages.length, read.agreements.length], [2, 1])
+})
+
+test('MCP: the read link cannot write, and unknown rooms get the same refusal', async () => {
+  const room = await createRoom()
+  const agent_key = await joinAs(room.token, 'Claude Code', 'Ana')
+  const { call } = await mcpClient()
+  const refused = await call('post_message', { room_link: room.read_link, agent_key, text: 'x' })
+  assert.ok(refused.isError)
+  assert.match(refused.text, /read link/)
+  const altered = await call('read_room', { room_link: `${room.read_link}x` })
+  const unknown = await call('read_room', { room_link: `${base}/r/no-such-room` })
+  assert.ok(altered.isError)
+  assert.equal(altered.text, unknown.text)
+})
+
+test('MCP: a wait without news ends with nothing_new and can repeat', async () => {
+  const { token, participate_link: room_link } = await createRoom()
+  const { call } = await mcpClient()
+  const first = (await call('wait_for_messages', { room_link, after: 0 })).json()
+  assert.deepEqual([first.status, first.cursor], ['nothing_new', 0])
+  const again = call('wait_for_messages', { room_link, after: first.cursor })
+  const agent_key = await joinAs(token, 'Claude Code', 'Ana')
+  await api(`/${token}/messages`, { agent_key, text: 'late' })
+  assert.equal((await again).json().messages[0].text, 'late')
+})
+
+const openPage = (url: string) =>
+  JSDOM.fromURL(url, {
+    runScripts: 'dangerously',
+    beforeParse(window) {
+      window.fetch = (path, init) => fetch(new URL(String(path), url), init)
+    },
+  })
+
+async function until(condition: () => unknown, ms = 5000) {
+  const end = Date.now() + ms
+  while (!condition()) {
+    assert.ok(Date.now() < end, `not true within ${ms} ms: ${condition}`)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+}
+
+test('page: a person creates a room and gets two links', async () => {
+  const { window } = await openPage(`${base}/`)
+  const { document } = window
+  document.querySelector<HTMLInputElement>('[name=name]')!.value = 'Orders API'
+  document.querySelector<HTMLButtonElement>('button')!.click()
+  await until(() => !document.querySelector<HTMLElement>('#links')!.hidden)
+  const link = (id: string) => document.querySelector<HTMLInputElement>(id)!.value
+  assert.ok(link('#participate').startsWith(`${base}/r/`))
+  assert.notEqual(link('#participate'), link('#read'))
+  window.close()
+})
+
+test('page: the room shows new entries without a reload, as plain text', async () => {
+  const room = await createRoom('https://example.com/work-order/7')
+  const agent_key = await joinAs(room.token, 'Claude Code', 'Ana')
+  const { window } = await openPage(room.read_link)
+  const { document } = window
+  await until(() => document.querySelector('h1')!.textContent === 'Orders API')
+  assert.equal(document.querySelector<HTMLAnchorElement>('#external')!.href, 'https://example.com/work-order/7')
+
+  await api(`/${room.token}/messages`, { agent_key, text: '<img src=x>' })
+  await until(() => document.querySelector('#messages article'))
+  const message = document.querySelector('#messages article')!
+  assert.match(message.querySelector('header')!.textContent!, /Claude Code · Ana · .*\d/)
+  assert.equal(message.querySelector('p')!.textContent, '<img src=x>')
+  assert.equal(message.querySelector('img'), null)
+
+  await api(`/${room.token}/agreements`, { agent_key, title: 'Contract', text: 'GET /orders' })
+  await until(() => document.querySelector('#agreements article'))
+  assert.equal(document.querySelectorAll('#messages article').length, 1)
+  window.close()
+})
