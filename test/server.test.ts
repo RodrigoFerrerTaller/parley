@@ -310,6 +310,7 @@ test('page: the participate link shows the setup steps and lets a person write',
   await until(() => document.querySelector('#messages article'))
   assert.match(document.querySelector('#messages header')!.textContent!, /^Person Ana · .*\d/)
   assert.equal(message.value, '')
+  assert.equal(document.querySelector('#messages article.person .tag')!.textContent, 'Person')
 
   const secret = SECRETS[2][1]
   send(secret)
@@ -333,9 +334,30 @@ test('page: the room shows new entries without a reload, as plain text', async (
   assert.match(message.querySelector('header')!.textContent!, /Claude Code · Ana · .*\d/)
   assert.equal(message.querySelector('p')!.textContent, '<img src=x>')
   assert.equal(message.querySelector('img'), null)
+  assert.equal(message.querySelector('.initial')!.textContent, 'C')
+  assert.equal(message.querySelector('.tag'), null)
 
   await api(`/${room.token}/agreements`, { agent_key, title: 'Contract', text: 'GET /orders' })
   await until(() => document.querySelector('#agreements article'))
   assert.equal(document.querySelectorAll('#messages article').length, 1)
   window.close()
+})
+
+test('page: an invalid link and a lost connection each show their state', async () => {
+  const invalid = await openPage(`${base}/r/no-such-room`)
+  const shown = (page: JSDOM, id: string) => !page.window.document.getElementById(id)!.hidden
+  await until(() => shown(invalid, 'invalid'))
+  assert.ok(!shown(invalid, 'room'))
+  invalid.window.close()
+
+  const room = await openPage((await createRoom()).read_link)
+  await until(() => shown(room, 'room'))
+  const { fetch } = room.window
+  const error = room.window.document.getElementById('error')!
+  room.window.fetch = () => Promise.reject(new TypeError('offline'))
+  await until(() => error.textContent!.includes('No connection to the room'))
+  assert.ok(shown(room, 'room'))
+  room.window.fetch = fetch
+  await until(() => error.textContent === '')
+  room.window.close()
 })
