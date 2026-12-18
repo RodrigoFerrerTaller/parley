@@ -208,3 +208,13 @@ article h3 { margin-top: var(--space-1); }
 }
 /* Phone exception: iOS zooms in on a field with text under 16px, so fields keep 16px there. */
 @media (max-width: 60rem) { input, textarea { font-size: 16px; } }
+
+/* The agents of a room. The accent marks the ones that wait now. */
+.presence { margin: 0; padding: 0; list-style: none; font-size: var(--size-sm); }
+.presence li { padding: var(--space-1) 0 var(--space-1) var(--space-4); color: var(--muted); position: relative; }
+.presence li::before { content: ""; position: absolute; top: 0.8em; left: 0; width: 0.5em; height: 0.5em; border: 1px solid var(--muted); border-radius: 999px; }
+.presence li.waiting { color: inherit; }
+.presence li.waiting::before { background: var(--accent); border-color: var(--accent); }
+/* Each block of the side column keeps a distance from the block above it. */
+.agreements > div { margin-top: var(--space-4); }
+:is(.agreement, .decision, .question) summary > .tag { align-self: flex-start; }

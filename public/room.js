@@ -119,6 +119,27 @@ function show(section, entries, kind = 'agreement') {
 const statuses = new Map()
 // The open questions by id, so that an answer finds its question.
 const questions = new Map()
+// A person sees whether each agent listens now. An agent that does not wait and was seen long ago has probably ended its turn.
+function seen(lastSeen) {
+  if (!lastSeen) return 'not seen yet'
+  const minutes = Math.floor((Date.now() - new Date(lastSeen)) / 60_000)
+  if (minutes < 1) return 'seen less than a minute ago'
+  if (minutes < 60) return `seen ${minutes} min ago`
+  if (minutes < 24 * 60) return `seen ${Math.floor(minutes / 60)} h ago`
+  return `seen on ${new Date(lastSeen).toLocaleDateString('en-US', { dateStyle: 'medium' })}`
+}
+
+function showAgents(agents) {
+  byId('agents').replaceChildren(
+    ...agents.map((agent) => {
+      const line = marked('li', agent.waiting ? 'waiting' : '', '')
+      line.append(element('b', agent.agent), ` · ${agent.person}: ${agent.waiting ? 'waiting now' : seen(agent.last_seen)}`)
+      return line
+    }),
+  )
+  byId('agents-block').hidden = !agents.length
+}
+
 // The open proposals by id, so that an acceptance or a rejection finds its proposal.
 const proposals = new Map()
 
@@ -141,7 +162,10 @@ function showProposals(room, agreements) {
     agreements[i].querySelector('header').replaceChildren(`Proposed by ${agent} · ${person}. Accepted by ${agreement.agent} · ${agreement.person} · ${when(agreement)}`)
   })
   for (const rejection of room.rejections) {
-    proposals.get(rejection.proposal_id)?.querySelector('details').append(reply('Rejected', rejection))
+    const article = proposals.get(rejection.proposal_id)
+    // The tag in the title shows the outcome also when the proposal is folded.
+    article?.querySelector('h3').after(marked('span', 'tag', 'Rejected'))
+    article?.querySelector('details').append(reply('Rejected', rejection))
     proposals.delete(rejection.proposal_id)
   }
   byId('proposals-block').hidden = !byId('proposals').children.length
@@ -205,6 +229,7 @@ async function refresh() {
     showProposals(room, show(byId('agreements'), room.agreements))
     show(byId('messages'), room.messages)
     showHighlights(room)
+    showAgents(room.agents)
     const moved = place ? place.getBoundingClientRect().top - before : 0
     if (moved) scrollBy(0, moved)
     cursor = room.cursor

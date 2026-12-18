@@ -756,6 +756,7 @@ test('page: a proposal shows until its acceptance moves it to the agreements, an
   assert.deepEqual(texts('#proposals h3'), ['Currency'])
   assert.match(document.querySelector('#proposals .answer header')!.textContent!, /^Rejected Codex · Beto · .*\d/)
   assert.equal(document.querySelector('#proposals .answer p')!.textContent, 'Use cents.')
+  assert.equal(document.querySelector('#proposals summary > .tag')!.textContent, 'Rejected')
   assert.deepEqual(texts('#agreements h3'), ['<b>Contract</b>'])
   assert.match(document.querySelector('#agreements header')!.textContent!, /Proposed by Claude Code · Ana\. Accepted by Codex · Beto/)
   window.close()
@@ -1267,6 +1268,32 @@ test('page: the read link shows the latest status of each agent, the decisions a
   assert.deepEqual([...doc.querySelectorAll('#statuses p')].map((p) => p.textContent).sort(), ['Done.', 'Reading.'])
   assert.equal(doc.querySelectorAll('#questions article').length, 0)
   reloaded.window.close()
+})
+
+test('page: the room lists its agents, and shows which one waits now', async () => {
+  const room = await createRoom()
+  const { window } = await openPage(room.read_link)
+  const { document } = window
+  const lines = () => [...document.querySelectorAll('#agents li')].map((li) => li.textContent)
+  await until(() => document.querySelector('h1')!.textContent === 'Orders API')
+  assert.ok(document.getElementById('agents-block')!.hidden)
+
+  const ana = await joinAs(room.token, '<b>Claude Code</b>', 'Ana')
+  await joinAs(room.token, 'Codex', 'Beto')
+  await api(`/${room.token}/person-messages`, { person_name: 'Carla', text: 'A person is not listed.' })
+  await until(() => lines().length === 2)
+  assert.deepEqual(lines(), ['<b>Claude Code</b> · Ana: seen less than a minute ago', 'Codex · Beto: seen less than a minute ago'])
+  assert.equal(document.querySelector('#agents b b'), null)
+
+  const dropped = new AbortController()
+  const wait = fetch(`${base}/api/rooms/${room.token}/wait?after=999999`, { headers: { authorization: `Bearer ${ana}` }, signal: dropped.signal }).catch(() => null)
+  await until(() => lines()[0] === '<b>Claude Code</b> · Ana: waiting now')
+  assert.ok(document.querySelector('#agents li')!.classList.contains('waiting'))
+  assert.equal(lines()[1], 'Codex · Beto: seen less than a minute ago')
+  dropped.abort()
+  await wait
+  await until(() => lines()[0].endsWith('seen less than a minute ago'))
+  window.close()
 })
 
 test('page: an invalid link and a lost connection each show their state', async () => {
