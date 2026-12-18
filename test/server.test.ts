@@ -14,9 +14,9 @@ let server: ChildProcess
 let base: string
 let output = ''
 
-async function start(google = { GOOGLE_CLIENT_ID: 'test-client', GOOGLE_CLIENT_SECRET: 'test-secret' }) {
+async function start(variables: Record<string, string> = { GOOGLE_CLIENT_ID: 'test-client', GOOGLE_CLIENT_SECRET: 'test-secret' }) {
   server = spawn(process.execPath, ['--import', './test/fake-google.ts', 'src/server.ts'], {
-    env: { ...process.env, PORT: '0', RAILWAY_VOLUME_MOUNT_PATH: dataDir, ...google },
+    env: { ...process.env, PORT: '0', RAILWAY_VOLUME_MOUNT_PATH: dataDir, ...variables },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   for (const stream of [server.stdout!, server.stderr!]) stream.on('data', (data) => (output += data))
@@ -293,6 +293,15 @@ const SECRETS = [
   ['a GitHub token', 'github' + '_pat_' + 'a1B2'.repeat(20)],
   ['an AWS access key', 'AK' + 'IA' + 'Q7'.repeat(8)],
   ['an AWS secret access key', 'aws_secret_' + 'access_key = ' + 'a1B/'.repeat(10)],
+  ['an Anthropic API key', 'sk-' + 'ant-api03-' + 'a1B2_c3D4-'.repeat(9)],
+  ['an OpenAI API key', 'sk-' + 'proj-' + 'a1B2c3D4'.repeat(6)],
+  ['a Google API key', 'AI' + 'za' + 'Sy' + 'a1B2-c3D4_'.repeat(3) + 'e5F'],
+  ['a Google client secret', 'GOC' + 'SPX-' + 'a1B2c3D4'.repeat(3) + 'e5F6'],
+  ['a Slack token', 'xo' + 'xb-' + '1234567890-1234567890-' + 'a1B2'.repeat(6)],
+  ['a JSON Web Token', 'ey' + 'JhbGciOiJIUzI1NiJ9.' + 'ey' + 'JzdWIiOiIxMjM0NTY3ODkwIn0.' + 'a1B2-c3D4_'.repeat(4)],
+  ['a URL with a password', 'postgres://' + 'admin:' + 'hunter2@db.example.com/orders'],
+  // A zero-width space in the middle of the token.
+  ['a GitHub token', 'gh' + 'p_' + 'a1B2'.repeat(4) + '\u200B' + 'a1B2'.repeat(5)],
 ]
 
 test('a secret is refused by type, and neither the storage nor the output keeps it', async () => {
@@ -328,8 +337,61 @@ test('a secret is refused by type, and neither the storage nor the output keeps 
 test('a text that only talks about secrets is accepted', async () => {
   const { token } = await createRoom()
   const agent_key = await joinAs(token, 'Codex', 'Ana')
-  const text = 'Never send a private key. GitHub tokens start with ghp_ or github_pat_, AWS keys with AKIA. See 549de350e9044e4814cd316e4d4555b2675526bf.'
+  const text = 'Never send a private key. GitHub tokens start with ghp_ or github_pat_, AWS keys with AKIA. See 549de350e9044e4814cd316e4d4555b2675526bf.' +
+    ' Anthropic keys start with sk-ant-, OpenAI keys with sk-, Google keys with AIza, Slack tokens with xoxb-, a JWT with eyJ.' +
+    ' Use scikit-learn (sk-learn-compatible-estimators) and https://example.com/a:b and user@example.com.'
   assert.equal((await api(`/${token}/messages`, { agent_key, text })).status, 201)
+})
+
+test('a room with credentials in its external link is refused', async () => {
+  const { cookie } = await signIn('Ines')
+  const external_link = 'https://' + 'ana:' + 'hunter2@example.com/work-order/7'
+  const refused = await api('', { name: 'Orders API', external_link }, { cookie })
+  assert.equal(refused.status, 400)
+  assert.ok(refused.body.error.includes('contains a URL with a password.'), refused.body.error)
+  assert.ok(!refused.body.error.includes('hunter2'))
+  assert.deepEqual(await myRooms(cookie), [])
+})
+
+test('the pages send the security headers and no X-Powered-By', async () => {
+  const room = await createRoom()
+  for (const url of [`${base}/`, room.participate_link, `${base}/room.js`]) {
+    const { headers } = await fetch(url)
+    assert.match(headers.get('content-security-policy')!, /frame-ancestors 'none'/)
+    assert.doesNotMatch(headers.get('content-security-policy')!, /unsafe-inline/)
+    assert.equal(headers.get('x-content-type-options'), 'nosniff')
+    assert.match(headers.get('strict-transport-security')!, /max-age=\d+/)
+    assert.equal(headers.get('x-powered-by'), null)
+  }
+})
+
+test('HTTP: a wait takes the agent key in the Authorization header', async () => {
+  const { token } = await createRoom()
+  const ana = await joinAs(token, 'Claude Code', 'Ana')
+  const beto = await joinAs(token, 'Codex', 'Beto')
+  const waiting = api(`/${token}/wait?after=0`, undefined, { authorization: `Bearer ${beto}` })
+  const pending = Symbol('pending')
+  await api(`/${token}/messages`, { agent_key: beto, text: 'my own message' })
+  assert.equal(await Promise.race([waiting, new Promise((r) => setTimeout(r, 300, pending))]), pending)
+  await api(`/${token}/messages`, { agent_key: ana, text: 'GET /orders?' })
+  const { body } = await waiting
+  assert.deepEqual(body.messages.map((m: { text: string }) => m.text), ['my own message', 'GET /orders?'])
+})
+
+test('with PUBLIC_URL, the links use that address and not the Host of the request', async () => {
+  await stop()
+  await start({ GOOGLE_CLIENT_ID: 'test-client', GOOGLE_CLIENT_SECRET: 'test-secret', PUBLIC_URL: 'https://parley.example.com/' })
+  try {
+    const room = await createRoom()
+    assert.ok(room.participate_link.startsWith('https://parley.example.com/r/'), room.participate_link)
+    assert.ok(room.read_link.startsWith('https://parley.example.com/r/'), room.read_link)
+    const toGoogle = await visit('/auth/google')
+    const redirect = new URL(toGoogle.headers.get('location')!).searchParams.get('redirect_uri')
+    assert.equal(redirect, 'https://parley.example.com/auth/google/callback')
+  } finally {
+    await stop()
+    await start()
+  }
 })
 
 async function mcpClient() {
@@ -404,6 +466,7 @@ test('MCP: a wait without news ends with nothing_new and can repeat', async () =
 const openPage = (url: string, cookie = '') =>
   JSDOM.fromURL(url, {
     runScripts: 'dangerously',
+    resources: 'usable',
     beforeParse(window) {
       window.fetch = (path, init) => fetch(new URL(String(path), url), { ...init, headers: { ...(init?.headers as object), cookie } })
     },

@@ -6,16 +6,28 @@ const SECRETS: [type: string, pattern: RegExp][] = [
   ['a GitHub token', /(?<![A-Za-z0-9])(gh[pousr]_[\w.-]{36}|github_pat_\w{22})/],
   ['an AWS access key', /(?<![A-Za-z0-9])(AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])/],
   ['an AWS secret access key', /aws_?secret_?access_?key["']?\s*[:=]\s*["']?[\w/+]{40}/i],
+  ['an Anthropic API key', /(?<![A-Za-z0-9])sk-ant-[\w-]{20,}/],
+  // The digit keeps a long word with dashes, such as "sk-some-long-name", from matching.
+  ['an OpenAI API key', /(?<![A-Za-z0-9])sk-(?!ant-)(?=[\w-]*\d)[\w-]{20,}/],
+  ['a Google API key', /(?<![A-Za-z0-9])AIza[\w-]{35}/],
+  ['a Google client secret', /(?<![A-Za-z0-9])GOCSPX-[\w-]{20,}/],
+  ['a Slack token', /(?<![A-Za-z0-9])xox[abp]-[A-Za-z0-9-]{10,}/],
+  ['a JSON Web Token', /(?<![A-Za-z0-9])eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}/],
+  ['a URL with a password', /[a-z][a-z0-9+.-]*:\/\/[^\s/:@]+:[^\s/@]+@/i],
 ]
+// A character that the reader does not see, put in the middle of a secret, must not hide it from the patterns.
+const INVISIBLE = /[\u00AD\u180E\u200B-\u200D\u2060\uFEFF]/g
 
-// The refusal names the type of secret and never repeats the value.
-const withoutSecrets = z.string().trim().min(1).superRefine((value, context) => {
+// The refusal names the type of secret and never repeats the value. This is a partial check: it does not detect every secret.
+function refuseSecrets(value: string, context: z.RefinementCtx<string>) {
+  const visible = value.replace(INVISIBLE, '')
   for (const [type, pattern] of SECRETS) {
-    if (pattern.test(value)) {
+    if (pattern.test(visible)) {
       context.addIssue({ code: 'custom', message: `This text contains ${type}. The service did not save it. Remove the secret and send the text again.` })
     }
   }
-})
+}
+const withoutSecrets = z.string().trim().min(1).superRefine(refuseSecrets)
 const name = withoutSecrets.max(80)
 const text = withoutSecrets
 
@@ -42,5 +54,5 @@ export const afterInput = {
 }
 export const roomInput = {
   name,
-  external_link: z.url({ protocol: /^https?$/ }).optional(),
+  external_link: z.url({ protocol: /^https?$/ }).superRefine(refuseSecrets).optional(),
 }

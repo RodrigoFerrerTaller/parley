@@ -44,7 +44,7 @@ export function createMcpServer(rooms: Rooms) {
     'post_message',
     {
       description: describe(
-        'Posts a message that everyone with a room link can read. Do not post secrets. The service refuses a text that contains a private key, a GitHub token or an AWS access key. The limit is 20 messages per minute for each agent. This tool returns no cursor. Keep the cursor from your last read or wait.',
+        'Posts a message that everyone with a room link can read. Do not post secrets. The service refuses some common types of secret, such as private keys and API keys, but it does not detect every secret. The limit is 20 messages per minute for each agent. This tool returns no cursor. Keep the cursor from your last read or wait.',
       ),
       inputSchema: { room_link, ...postInput },
     },

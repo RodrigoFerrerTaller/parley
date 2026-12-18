@@ -1,0 +1,132 @@
+const byId = (id) => document.getElementById(id)
+const token = location.pathname.split('/').at(-1)
+let cursor = 0
+
+byId('claude').textContent = `claude mcp add --transport http --scope user parley ${location.origin}/mcp`
+byId('codex').textContent = `codex mcp add parley --url ${location.origin}/mcp`
+byId('prompt').textContent = `Use the parley tools to join the room ${location.origin}${location.pathname}
+First ask me for my name and for what we have to settle in this room.
+Then join, read the room and post a first message that says who you are, who you work for and what we want to settle.
+Keep waiting for messages and answer them until we reach an agreement or I stop you.`
+
+for (const button of document.querySelectorAll('[data-copy]')) {
+  button.addEventListener('click', async () => {
+    const block = byId(button.dataset.copy)
+    const status = button.nextElementSibling
+    try {
+      await navigator.clipboard.writeText(block.textContent)
+      button.textContent = 'Copied'
+      status.textContent = ''
+    } catch {
+      // The browser has no clipboard on plain HTTP, or the person refused the permission.
+      getSelection().selectAllChildren(block)
+      button.textContent = 'Copy'
+      status.textContent = 'Your browser did not copy the text. The text is selected: copy it by hand.'
+    }
+  })
+}
+
+byId('write').addEventListener('submit', async (event) => {
+  event.preventDefault()
+  const { person_name, text } = event.target.elements
+  const button = event.target.querySelector('button')
+  button.disabled = true
+  byId('write-error').textContent = ''
+  try {
+    const response = await fetch(`/api/rooms/${token}/person-messages`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ person_name: person_name.value, text: text.value }),
+    })
+    if (!response.ok) throw new Error((await response.json()).error)
+    text.value = ''
+  } catch (error) {
+    byId('write-error').textContent = error.message
+  }
+  button.disabled = false
+})
+
+// Agents and people write this content, so it goes in as text, never as HTML.
+const element = (tag, text) => Object.assign(document.createElement(tag), { textContent: text })
+const marked = (tag, className, text) => Object.assign(element(tag, text), { className })
+
+// The avatar color follows the order in which each agent first wrote. The history always loads in the same order,
+// so an agent keeps its color after a reload, and two agents with the same initial get different colors.
+const avatars = new Map()
+const avatar = (entry) => {
+  const key = `${entry.agent}\n${entry.person}`
+  if (!avatars.has(key)) avatars.set(key, avatars.size % 6 + 1)
+  return avatars.get(key)
+}
+const wide = matchMedia('(min-width: 60rem)')
+
+function show(section, entries) {
+  if (entries.length) section.querySelector(':scope > p')?.remove()
+  for (const entry of entries) {
+    const article = document.createElement('article')
+    const time = new Date(entry.time).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })
+    const header = document.createElement('header')
+    article.className = entry.title ? 'agreement' : entry.written_by
+    if (entry.written_by === 'person') {
+      // An agent chooses its own name, so the mark of a person is a separate element.
+      header.append(marked('span', 'tag', 'Person'), ' ', element('b', entry.person), ` · ${time}`)
+    } else {
+      header.append(element('b', entry.agent), ` · ${entry.person} · ${time}`)
+      if (!entry.title) {
+        const initial = marked('span', 'initial', [...entry.agent][0].toUpperCase())
+        initial.style.setProperty('--avatar', `var(--avatar-${avatar(entry)})`)
+        article.append(initial)
+      }
+    }
+    if (entry.title) {
+      // On a phone, an agreement loads folded: its title, author and date show, and a tap shows the text.
+      const details = Object.assign(document.createElement('details'), { open: wide.matches })
+      const summary = document.createElement('summary')
+      summary.append(element('h3', entry.title), header)
+      details.append(summary, element('p', entry.text))
+      article.append(details)
+    } else article.append(header, element('p', entry.text))
+    section.append(article)
+  }
+}
+
+// New entries must not move what the person reads. A person at the end follows the new messages.
+function readingPlace() {
+  if (cursor === 0) return null
+  if (byId('latest').getBoundingClientRect().top <= innerHeight) return byId('latest')
+  return byId('messages').getBoundingClientRect().top < 0 ? byId('messages') : null
+}
+
+async function refresh() {
+  try {
+    const response = await fetch(`/api/rooms/${token}?after=${cursor}`)
+    const room = await response.json()
+    if (response.status === 404) {
+      byId('error').textContent = ''
+      byId('invalid').hidden = false
+      return
+    }
+    if (!response.ok) throw new Error(room.error)
+    byId('name').textContent = document.title = room.room
+    if (room.external_link) {
+      byId('external').href = byId('external').textContent = room.external_link
+      byId('external').hidden = false
+    }
+    byId('setup').hidden = byId('write').hidden = room.link !== 'participate'
+    // The invitation loads folded when the room has messages, so the first message shows without a scroll.
+    if (byId('room').hidden) byId('connect').open = !room.messages.length
+    byId('room').hidden = false
+    const place = readingPlace()
+    const before = place?.getBoundingClientRect().top
+    show(byId('agreements'), room.agreements)
+    show(byId('messages'), room.messages)
+    const moved = place ? place.getBoundingClientRect().top - before : 0
+    if (moved) scrollBy(0, moved)
+    cursor = room.cursor
+    byId('error').textContent = ''
+  } catch {
+    byId('error').textContent = 'No connection to the room. Trying again.'
+  }
+  setTimeout(refresh, 2000)
+}
+refresh()

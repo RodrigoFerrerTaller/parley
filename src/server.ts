@@ -14,15 +14,22 @@ mkdirSync(dataDir, { recursive: true })
 const rooms = new Rooms(join(dataDir, 'parley.db'))
 
 const app = express()
+app.disable('x-powered-by')
 app.set('trust proxy', true) // Railway ends HTTPS before this server.
 app.use(express.json({ limit: '64kb' }))
 app.use((_req, res, next) => {
   // The token is in the page address, so it must not reach the external link.
   res.set('Referrer-Policy', 'no-referrer')
+  // The pages load their scripts from files, so the policy allows no inline script. frame-ancestors forbids embedding in another site.
+  res.set('Content-Security-Policy', "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+  res.set('X-Content-Type-Options', 'nosniff')
+  res.set('Strict-Transport-Security', 'max-age=31536000')
   next()
 })
 
-const origin = (req: Request) => `${req.protocol}://${req.get('host')}`
+// With PUBLIC_URL, the links do not depend on the Host header that the client sends.
+const publicOrigin = process.env.PUBLIC_URL ? new URL(process.env.PUBLIC_URL).origin : undefined
+const origin = (req: Request) => publicOrigin ?? `${req.protocol}://${req.get('host')}`
 const cookie = (req: Request, name: string) =>
   req.headers.cookie?.split('; ').find((pair) => pair.startsWith(`${name}=`))?.slice(name.length + 1) ?? ''
 // Lax, because the browser must send the state when Google returns the person.
@@ -119,7 +126,9 @@ app.post('/api/rooms/:token/person-messages', (req, res) => {
 })
 
 app.get('/api/rooms/:token/wait', async (req, res) => {
-  const { after, agent_key } = z.object({ ...afterInput, agent_key: agentKeyInput.agent_key.optional() }).parse(req.query)
+  // The key in a header stays out of the logs of proxies. The query still works for the existing clients.
+  const bearer = req.get('authorization')?.match(/^Bearer (.+)$/)?.[1]
+  const { after, agent_key } = z.object({ ...afterInput, agent_key: agentKeyInput.agent_key.optional() }).parse({ ...req.query, agent_key: bearer ?? req.query.agent_key })
   res.json(await rooms.wait(req.params.token, after, agent_key))
 })
 
