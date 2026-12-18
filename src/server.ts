@@ -5,7 +5,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import express, { type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { googleConfigured, googlePerson, googleSignInUrl } from './google.ts'
-import { afterInput, agentKeyInput, agreementInput, joinInput, personMessageInput, postInput, roomInput } from './inputs.ts'
+import { afterInput, agentKeyInput, agreementInput, answerInput, decisionInput, joinInput, personMessageInput, postInput, questionInput, roomInput, statusInput } from './inputs.ts'
 import { createMcpServer } from './mcp.ts'
 import { RoomError, Rooms, SESSION_MS } from './rooms.ts'
 
@@ -177,6 +177,26 @@ app.get('/api/rooms/:token/agreements', (req, res) => {
 app.post('/api/rooms/:token/agreements', (req, res) => {
   const { agent_key, title, text } = z.object(agreementInput).parse(req.body)
   res.status(201).json(rooms.recordAgreement(req.params.token, agent_key, title, text))
+})
+
+app.post('/api/rooms/:token/statuses', (req, res) => {
+  const { agent_key, text } = z.object(statusInput).parse(req.body)
+  res.status(201).json(rooms.postStatus(req.params.token, agent_key, text))
+})
+
+app.post('/api/rooms/:token/decisions', (req, res) => {
+  const { agent_key, title, text } = z.object(decisionInput).parse(req.body)
+  res.status(201).json(rooms.recordDecision(req.params.token, agent_key, title, text))
+})
+
+app.post('/api/rooms/:token/questions', (req, res) => {
+  const { agent_key, title, text } = z.object(questionInput).parse(req.body)
+  res.status(201).json(rooms.askQuestion(req.params.token, agent_key, title, text))
+})
+
+app.post('/api/rooms/:token/questions/:id/answer', (req, res) => {
+  const { agent_key, question_id, text } = z.object(answerInput).parse({ ...req.body, question_id: req.params.id })
+  res.status(201).json(rooms.answerQuestion(req.params.token, agent_key, question_id, text))
 })
 
 // Each request gets its own MCP server, so a restart loses no session.

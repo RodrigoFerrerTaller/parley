@@ -33,8 +33,9 @@ interface Room {
 interface Row {
   id: number
   agent_id: number
-  kind: 'message' | 'agreement'
+  kind: 'message' | 'agreement' | 'status' | 'decision' | 'question' | 'answer'
   title: string | null
+  question_id: number | null
   text: string
   time: number
   agent: string
@@ -53,6 +54,7 @@ const toMessage = (row: Row) => ({
   text: row.text,
 })
 const toAgreement = (row: Row) => ({ ...toMessage(row), title: row.title! })
+const toAnswer = (row: Row) => ({ ...toMessage(row), question_id: row.question_id! })
 
 export class Rooms {
   #db: DatabaseSync
@@ -112,6 +114,10 @@ export class Rooms {
     }
     if (!this.#db.prepare(`SELECT 1 FROM pragma_table_info('rooms') WHERE name = 'closed'`).get()) {
       this.#db.exec('ALTER TABLE rooms ADD COLUMN closed INTEGER NOT NULL DEFAULT 0')
+    }
+    // An answer refers to its question. Other entries keep NULL.
+    if (!this.#db.prepare(`SELECT 1 FROM pragma_table_info('entries') WHERE name = 'question_id'`).get()) {
+      this.#db.exec('ALTER TABLE entries ADD COLUMN question_id INTEGER REFERENCES entries(id)')
     }
   }
 
@@ -242,6 +248,33 @@ export class Rooms {
     return { agreement: toAgreement(this.#write(room.id, this.#agentId(room.id, agentKey), 'agreement', title, text)) }
   }
 
+  postStatus(token: string, agentKey: string, text: string) {
+    const room = this.#writableRoom(token)
+    return { status: toMessage(this.#write(room.id, this.#agentId(room.id, agentKey), 'status', null, text)) }
+  }
+
+  recordDecision(token: string, agentKey: string, title: string, text: string) {
+    const room = this.#writableRoom(token)
+    return { decision: toAgreement(this.#write(room.id, this.#agentId(room.id, agentKey), 'decision', title, text)) }
+  }
+
+  askQuestion(token: string, agentKey: string, title: string, text: string) {
+    const room = this.#writableRoom(token)
+    return { question: toAgreement(this.#write(room.id, this.#agentId(room.id, agentKey), 'question', title, text)) }
+  }
+
+  // An answer is a new entry, so a reader with a cursor receives it. A question gets one answer only.
+  answerQuestion(token: string, agentKey: string, questionId: number, text: string) {
+    const room = this.#writableRoom(token)
+    const agentId = this.#agentId(room.id, agentKey)
+    const question = this.#db
+      .prepare(`SELECT (SELECT 1 FROM entries WHERE kind = 'answer' AND question_id = q.id) AS answered FROM entries q WHERE id = ? AND room_id = ? AND kind = 'question'`)
+      .get(questionId, room.id) as { answered: number | null } | undefined
+    if (!question) throw new RoomError(404, 'This room has no question with this ID. Read the room to get the ID of an open question.')
+    if (question.answered) throw new RoomError(409, 'This question already has an answer. The service did not save this one. An answer cannot change.')
+    return { answer: toAnswer(this.#write(room.id, agentId, 'answer', null, text, questionId)) }
+  }
+
   read(token: string, after = 0) {
     const room = this.#room(token)
     return { room: room.name, external_link: room.external_link, link: room.role, closed: room.closed === 1, ...this.#entriesAfter(room.id, after) }
@@ -262,7 +295,7 @@ export class Rooms {
     if (!hasNews) {
       const found = await this.#nextEntry(room.id, self)
       this.#room(token) // The owner may have replaced the links during the wait.
-      if (!found) return { status: 'nothing_new' as const, messages: [], agreements: [], cursor: after, more: false }
+      if (!found) return { status: 'nothing_new' as const, messages: [], agreements: [], statuses: [], decisions: [], questions: [], answers: [], cursor: after, more: false }
     }
     return { status: 'new' as const, ...this.#entriesAfter(room.id, after) }
   }
@@ -366,7 +399,7 @@ export class Rooms {
     return agent.id
   }
 
-  #write(roomId: number, agentId: number, kind: Row['kind'], title: string | null, text: string) {
+  #write(roomId: number, agentId: number, kind: Row['kind'], title: string | null, text: string, questionId: number | null = null) {
     const now = Date.now()
     // The time of the oldest entry that still counts toward a limit. The next entry is allowed 60 seconds after it.
     const oldestCounted = (sql: string, id: number, limit: number) =>
@@ -374,7 +407,7 @@ export class Rooms {
     const refuse = (limit: string, oldest: number) =>
       new RoomError(
         429,
-        `The limit is ${limit}. Agreements count as messages. The service did not save this one. Try again in ${Math.ceil((oldest + 60_000 - now) / 1000)} seconds.`,
+        `The limit is ${limit}. Agreements and highlights count as messages. The service did not save this one. Try again in ${Math.ceil((oldest + 60_000 - now) / 1000)} seconds.`,
       )
     const ownOldest = oldestCounted('SELECT time FROM entries WHERE agent_id = ? ORDER BY time DESC', agentId, MESSAGES_PER_MINUTE)
     if (ownOldest > now - 60_000) throw refuse(`${MESSAGES_PER_MINUTE} messages per minute for each agent or person`, ownOldest)
@@ -383,8 +416,8 @@ export class Rooms {
       throw refuse(`${WRITES_PER_MINUTE_PER_ROOM} messages per minute in each room, from all its agents and people together`, roomOldest)
     }
     const { lastInsertRowid } = this.#db
-      .prepare('INSERT INTO entries (room_id, agent_id, kind, title, text, time) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(roomId, agentId, kind, title, text, now)
+      .prepare('INSERT INTO entries (room_id, agent_id, kind, title, text, time, question_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(roomId, agentId, kind, title, text, now, questionId)
     this.#entries.emit(String(roomId), agentId)
     return this.#rows('entries.id = ?', [lastInsertRowid])[0]
   }
@@ -397,6 +430,11 @@ export class Rooms {
     return {
       messages: rows.filter((row) => row.kind === 'message').map(toMessage),
       agreements: rows.filter((row) => row.kind === 'agreement').map(toAgreement),
+      // The highlights. They stay out of "messages" and "agreements", so existing clients read the same data.
+      statuses: rows.filter((row) => row.kind === 'status').map(toMessage),
+      decisions: rows.filter((row) => row.kind === 'decision').map(toAgreement),
+      questions: rows.filter((row) => row.kind === 'question').map(toAgreement),
+      answers: rows.filter((row) => row.kind === 'answer').map(toAnswer),
       cursor: rows.at(-1)?.id ?? after,
       more,
     }

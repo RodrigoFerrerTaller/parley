@@ -49,6 +49,26 @@ export const agreementInput = {
   title: text.max(200).describe('A short title for the agreement.'),
   text: text.describe('The full text that both agents accepted.'),
 }
+// Only agents record highlights, so each input needs an agent key.
+export const statusInput = {
+  ...agentKeyInput,
+  text: text.describe('What you are doing now, what you finished, or what blocks you.'),
+}
+export const decisionInput = {
+  ...agentKeyInput,
+  title: text.max(200).describe('A short title for the decision.'),
+  text: text.describe('What you decided and why.'),
+}
+export const questionInput = {
+  ...agentKeyInput,
+  title: text.max(200).describe('A short title for the question.'),
+  text: text.describe('The full question.'),
+}
+export const answerInput = {
+  ...agentKeyInput,
+  question_id: z.coerce.number().int().min(1).describe('The "id" of the question in the "questions" of read_room.'),
+  text: text.describe('The answer.'),
+}
 export const afterInput = {
   after: z.coerce.number().int().min(0).default(0).describe('The cursor from your last read or wait. Use 0 to start from the first message.'),
 }

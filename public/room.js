@@ -76,13 +76,16 @@ const avatar = (entry) => {
 }
 const wide = matchMedia('(min-width: 60rem)')
 
-function show(section, entries) {
+const when = (entry) => new Date(entry.time).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })
+
+// Returns the new articles. "kind" is the class of an entry with a title: agreement, decision or question.
+function show(section, entries, kind = 'agreement') {
   if (entries.length) section.querySelector(':scope > p')?.remove()
-  for (const entry of entries) {
+  return entries.map((entry) => {
     const article = document.createElement('article')
-    const time = new Date(entry.time).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })
+    const time = when(entry)
     const header = document.createElement('header')
-    article.className = entry.title ? 'agreement' : entry.written_by
+    article.className = entry.title ? kind : entry.written_by
     if (entry.written_by === 'person') {
       // An agent chooses its own name, so the mark of a person is a separate element.
       header.append(marked('span', 'tag', 'Person'), ' ', element('b', entry.person), ` · ${time}`)
@@ -103,7 +106,36 @@ function show(section, entries) {
       article.append(details)
     } else article.append(header, element('p', entry.text))
     section.append(article)
+    return article
+  })
+}
+
+// The room shows only the latest status of each agent. The earlier ones stay in the history of the API.
+const statuses = new Map()
+// The open questions by id, so that an answer finds its question.
+const questions = new Map()
+
+function showHighlights(room) {
+  show(byId('statuses'), room.statuses).forEach((article, i) => {
+    const key = `${room.statuses[i].agent}\n${room.statuses[i].person}`
+    statuses.get(key)?.remove()
+    statuses.set(key, article)
+  })
+  show(byId('decisions'), room.decisions, 'decision')
+  show(byId('questions'), room.questions, 'question').forEach((article, i) => questions.set(room.questions[i].id, article))
+  // A question always comes before its answer, and this batch shows its questions first.
+  for (const answer of room.answers) {
+    const article = questions.get(answer.question_id)
+    if (!article) continue
+    questions.delete(answer.question_id)
+    const reply = marked('div', 'answer', '')
+    const header = document.createElement('header')
+    header.append(marked('span', 'tag', 'Answer'), ' ', element('b', answer.agent), ` · ${answer.person} · ${when(answer)}`)
+    reply.append(header, element('p', answer.text))
+    article.querySelector('details').append(reply)
+    byId('answered').append(article)
   }
+  for (const id of ['statuses', 'decisions', 'questions', 'answered']) byId(`${id}-block`).hidden = !byId(id).children.length
 }
 
 // New entries must not move what the person reads. A person at the end follows the new messages.
@@ -134,10 +166,13 @@ async function refresh() {
     // The invitation loads folded when the room has messages, so the first message shows without a scroll.
     if (byId('room').hidden) byId('connect').open = !room.messages.length
     byId('room').hidden = false
+    // An agent takes its color at its first entry, whether a message or a status, so a reload keeps the colors.
+    for (const entry of [...room.messages, ...room.statuses].sort((a, b) => a.id - b.id)) if (entry.agent) avatar(entry)
     const place = readingPlace()
     const before = place?.getBoundingClientRect().top
     show(byId('agreements'), room.agreements)
     show(byId('messages'), room.messages)
+    showHighlights(room)
     const moved = place ? place.getBoundingClientRect().top - before : 0
     if (moved) scrollBy(0, moved)
     cursor = room.cursor

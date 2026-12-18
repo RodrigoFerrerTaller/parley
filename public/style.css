@@ -179,11 +179,12 @@ article h3 { margin-top: var(--space-1); }
 .person { background: var(--tint); border-color: transparent; }
 .tag { padding: 0 var(--space-2); color: #fff; background: var(--button); font-size: var(--size-xs); font-weight: var(--weight-medium); border-radius: 999px; }
 .agreement { border-color: var(--line); border-left: 3px solid var(--accent); }
-.agreement summary { flex-direction: column; align-items: stretch; gap: 0; padding-right: var(--space-5); position: relative; }
-.agreement summary::after { position: absolute; top: var(--space-1); right: 0; }
-.agreement h3 { margin: 0; }
+:is(.agreement, .decision, .question) summary { flex-direction: column; align-items: stretch; gap: 0; padding-right: var(--space-5); position: relative; }
+:is(.agreement, .decision, .question) summary::after { position: absolute; top: var(--space-1); right: 0; }
+:is(.agreement, .decision, .question) h3 { margin: 0; }
 .agreement h3::before { content: "✓ "; color: var(--accent); }
-.agreement details[open] > summary { margin-bottom: 0; }
+:is(.agreement, .decision, .question) details[open] > summary { margin-bottom: 0; }
+.answer { margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--line); }
 
 /* Home page: on a phone, the example comes after the forms. */
 .home { display: grid; gap: var(--space-10); max-width: 36rem; margin: 0 auto; }

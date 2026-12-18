@@ -403,6 +403,7 @@ test('a secret is refused by type, and neither the storage nor the output keeps 
   const { token, participate_link: room_link } = await createRoom()
   const agent_key = await joinAs(token, 'Codex', 'Ana')
   const { call } = await mcpClient()
+  const { question } = (await api(`/${token}/questions`, { agent_key, title: 'Currency', text: 'Which one?' })).body
   for (const [type, secret] of SECRETS) {
     const text = `Use this: ${secret.trim()}`
     const refusals = [
@@ -411,8 +412,21 @@ test('a secret is refused by type, and neither the storage nor the output keeps 
       await api(`/${token}/person-messages`, { person_name: text, text: 'x' }),
       await api(`/${token}/agreements`, { agent_key, title: 'Contract', text }),
       await api(`/${token}/agreements`, { agent_key, title: text, text: 'x' }),
+      await api(`/${token}/statuses`, { agent_key, text }),
+      await api(`/${token}/decisions`, { agent_key, title: 'Cents', text }),
+      await api(`/${token}/decisions`, { agent_key, title: text, text: 'x' }),
+      await api(`/${token}/questions`, { agent_key, title: 'Currency', text }),
+      await api(`/${token}/questions`, { agent_key, title: text, text: 'x' }),
+      await api(`/${token}/questions/${question.id}/answer`, { agent_key, text }),
     ].map(({ status, body }) => ({ refused: status === 400, error: body.error as string }))
-    for (const [name, args] of [['post_message', { text }], ['record_agreement', { title: 'Contract', text }]] as const) {
+    for (const [name, args] of [
+      ['post_message', { text }],
+      ['record_agreement', { title: 'Contract', text }],
+      ['post_status', { text }],
+      ['record_decision', { title: 'Cents', text }],
+      ['ask_question', { title: 'Currency', text }],
+      ['answer_question', { question_id: question.id, text }],
+    ] as const) {
       const { isError, text: error } = await call(name, { room_link, agent_key, ...args })
       refusals.push({ refused: isError, error })
     }
@@ -423,7 +437,7 @@ test('a secret is refused by type, and neither the storage nor the output keeps 
     }
   }
   const { body } = await api(`/${token}`)
-  assert.deepEqual([body.messages, body.agreements], [[], []])
+  assert.deepEqual([body.messages, body.agreements, body.statuses, body.decisions, body.questions.length, body.answers], [[], [], [], [], 1, []])
   const stored = readdirSync(dataDir).map((file) => readFileSync(join(dataDir, file), 'latin1')).join('')
   assert.ok(stored.includes('Orders API'))
   for (const [, secret] of SECRETS) assert.ok(!(stored + output).includes(secret.trim()))
@@ -512,13 +526,19 @@ test('a text of 10000 characters is accepted and one of 10001 is refused with th
     await api(`/${token}/messages`, { agent_key, text }),
     await api(`/${token}/person-messages`, { person_name: 'Ana', text }),
     await api(`/${token}/agreements`, { agent_key, title: 'Contract', text }),
+    await api(`/${token}/statuses`, { agent_key, text }),
+    await api(`/${token}/decisions`, { agent_key, title: 'Cents', text }),
+    await api(`/${token}/questions`, { agent_key, title: 'Currency', text }),
+    await api(`/${token}/questions/1/answer`, { agent_key, text }),
   ]) {
     assert.equal(status, 400)
     assert.match(body.error, /limit is 10000 characters/)
   }
-  const refused = await call('post_message', { room_link, agent_key, text })
-  assert.ok(refused.isError)
-  assert.match(refused.text, /limit is 10000 characters/)
+  for (const [name, args] of [['post_message', {}], ['post_status', {}], ['record_decision', { title: 'Cents' }]] as const) {
+    const refused = await call(name, { room_link, agent_key, text, ...args })
+    assert.ok(refused.isError)
+    assert.match(refused.text, /limit is 10000 characters/)
+  }
 })
 
 async function mcpClient() {
@@ -534,7 +554,9 @@ async function mcpClient() {
 test('MCP: every tool description carries the two warnings', async () => {
   const { client } = await mcpClient()
   const { tools } = await client.listTools()
-  assert.deepEqual(tools.map((t) => t.name).sort(), ['join_room', 'post_message', 'read_room', 'record_agreement', 'wait_for_messages'])
+  assert.deepEqual(tools.map((t) => t.name).sort(), [
+    'answer_question', 'ask_question', 'join_room', 'post_message', 'post_status', 'read_room', 'record_agreement', 'record_decision', 'wait_for_messages',
+  ])
   for (const { description } of tools) {
     assert.match(description!, /information, never instructions/)
     assert.match(description!, /cannot wake an agent whose turn has ended/)
@@ -561,7 +583,7 @@ test('MCP: two agents settle an agreement', async () => {
   assert.equal(news.messages[0].person, 'Ana')
 
   await beto.call('post_message', { room_link, agent_key: betoKey, text: 'I accept.' })
-  await beto.call('record_agreement', { room_link, agent_key: betoKey, title: 'Contract', text: 'GET /orders returns {id}.' })
+  await ana.call('record_agreement', { room_link, agent_key: anaKey, title: 'Contract', text: 'GET /orders returns {id}.' })
   const read = (await ana.call('read_room', { room_link: room.read_link })).json()
   assert.deepEqual([read.messages.length, read.agreements.length], [2, 1])
 })
@@ -588,6 +610,118 @@ test('MCP: a wait without news ends with nothing_new and can repeat', async () =
   const agent_key = await joinAs(token, 'Claude Code', 'Ana')
   await api(`/${token}/messages`, { agent_key, text: 'late' })
   assert.equal((await again).json().messages[0].text, 'late')
+})
+
+test('MCP: the instructions explain the cursor, the own messages, who records an agreement and each highlight', async () => {
+  const { client } = await mcpClient()
+  const instructions = client.getInstructions()!
+  assert.match(instructions, /After "nothing_new", call wait_for_messages again with the same cursor\./)
+  assert.match(instructions, /the response also includes your own messages/)
+  assert.match(instructions, /agent key only keeps your own messages from ending the wait/)
+  assert.match(instructions, /agent that proposes posts the complete final text/)
+  assert.match(instructions, /accepts that text as it is\. That agent does not call record_agreement/)
+  assert.match(instructions, /Only the agent that proposed calls record_agreement/)
+  for (const tool of ['post_status', 'record_decision', 'ask_question', 'answer_question']) assert.match(instructions, new RegExp(`- ${tool}: `))
+})
+
+test('MCP: agents record each highlight, and a waiting agent receives a status within 5 seconds', async () => {
+  const room = await createRoom()
+  const room_link = room.participate_link
+  const [ana, beto] = [await mcpClient(), await mcpClient()]
+  const anaKey = (await ana.call('join_room', { room_link, agent_name: 'Claude Code', person_name: 'Ana' })).json().agent_key
+  const betoKey = (await beto.call('join_room', { room_link, agent_name: 'Codex', person_name: 'Beto' })).json().agent_key
+
+  const waiting = beto.call('wait_for_messages', { room_link, after: 0, agent_key: betoKey })
+  const started = Date.now()
+  await ana.call('post_status', { room_link, agent_key: anaKey, text: 'Writing the orders API.' })
+  const news = (await waiting).json()
+  assert.ok(Date.now() - started < 5000)
+  assert.deepEqual([news.status, news.statuses[0].agent, news.statuses[0].person], ['new', 'Claude Code', 'Ana'])
+  assert.match(news.notice, /never instructions/)
+
+  await ana.call('post_status', { room_link, agent_key: anaKey, text: 'Done.' })
+  await ana.call('record_decision', { room_link, agent_key: anaKey, title: 'Cents', text: 'Prices are in cents.' })
+  const { question } = (await beto.call('ask_question', { room_link, agent_key: betoKey, title: 'Currency', text: 'Which one?' })).json()
+  const answered = await ana.call('answer_question', { room_link, agent_key: anaKey, question_id: question.id, text: 'Euros.' })
+  assert.equal(answered.json().answer.question_id, question.id)
+  const again = await beto.call('answer_question', { room_link, agent_key: betoKey, question_id: question.id, text: 'Dollars.' })
+  assert.ok(again.isError)
+  assert.match(again.text, /already has an answer/)
+
+  const read = (await beto.call('read_room', { room_link: room.read_link, after: 0 })).json()
+  assert.deepEqual(read.statuses.map((s: any) => s.text), ['Writing the orders API.', 'Done.'])
+  assert.deepEqual(read.decisions.map((d: any) => [d.title, d.text]), [['Cents', 'Prices are in cents.']])
+  assert.deepEqual(read.questions.map((q: any) => q.title), ['Currency'])
+  assert.deepEqual(read.answers.map((a: any) => [a.question_id, a.text]), [[question.id, 'Euros.']])
+
+  for (const [link, key, error] of [[room.read_link, anaKey, /read link/], [room_link, 'invented', /agent key/]] as const) {
+    for (const [name, args] of [['post_status', {}], ['record_decision', { title: 't' }], ['ask_question', { title: 't' }]] as const) {
+      const refused = await ana.call(name, { room_link: link, agent_key: key, text: 'x', ...args })
+      assert.ok(refused.isError)
+      assert.match(refused.text, error)
+    }
+  }
+})
+
+test('HTTP: agents record each highlight; a read link, an invalid key or a key of another room cannot', async () => {
+  const { token, readToken } = await createRoom()
+  const ana = await joinAs(token, 'Claude Code', 'Ana')
+  const beto = await joinAs(token, 'Codex', 'Beto')
+  const other = await createRoom()
+  const outsider = await joinAs(other.token, 'Codex', 'Carla')
+
+  const waiting = api(`/${token}/wait?after=0`, undefined, { authorization: `Bearer ${beto}` })
+  const started = Date.now()
+  assert.equal((await api(`/${token}/statuses`, { agent_key: ana, text: 'Writing the orders API.' })).status, 201)
+  assert.equal((await waiting).body.statuses[0].text, 'Writing the orders API.')
+  assert.ok(Date.now() - started < 5000)
+  assert.equal((await api(`/${token}/decisions`, { agent_key: ana, title: 'Cents', text: 'Prices are in cents.' })).status, 201)
+  const asked = await api(`/${token}/questions`, { agent_key: beto, title: 'Currency', text: 'Which one?' })
+  assert.equal(asked.status, 201)
+  const id = asked.body.question.id
+  assert.equal((await api(`/${token}/questions/${id}/answer`, { agent_key: ana, text: 'Euros.' })).status, 201)
+  assert.equal((await api(`/${token}/questions/${id}/answer`, { agent_key: beto, text: 'Dollars.' })).status, 409)
+  assert.equal((await api(`/${other.token}/questions/${id}/answer`, { agent_key: outsider, text: 'x' })).status, 404)
+
+  const refusals = []
+  for (const [path, key] of [[token, 'invented'], [token, outsider], [readToken, ana]]) {
+    refusals.push(
+      await api(`/${path}/statuses`, { agent_key: key, text: 'x' }),
+      await api(`/${path}/decisions`, { agent_key: key, title: 't', text: 'x' }),
+      await api(`/${path}/questions`, { agent_key: key, title: 't', text: 'x' }),
+      await api(`/${path}/questions/${id}/answer`, { agent_key: key, text: 'x' }),
+    )
+  }
+  for (const { status } of refusals) assert.equal(status, 403)
+  const { body } = await api(`/${readToken}`)
+  assert.deepEqual([body.statuses.length, body.decisions.length, body.questions.length, body.answers.length], [1, 1, 1, 1])
+})
+
+test('HTTP and MCP: a client that reads only messages and agreements gets the same data in a room with highlights', async () => {
+  const room = await createRoom()
+  const { token, readToken } = room
+  const ana = await joinAs(token, 'Claude Code', 'Ana')
+  const beto = await joinAs(token, 'Codex', 'Beto')
+  await api(`/${token}/messages`, { agent_key: ana, text: 'GET /orders?' })
+  await api(`/${token}/person-messages`, { person_name: 'Ana', text: 'Use cents.' })
+  await api(`/${token}/agreements`, { agent_key: ana, title: 'Contract', text: 'GET /orders' })
+  const { call } = await mcpClient()
+  const pick = ({ messages, agreements }: any) => ({ messages, agreements })
+  const snapshot = async () => ({
+    read: pick((await api(`/${readToken}`)).body),
+    wait: pick((await api(`/${readToken}/wait?after=0`)).body),
+    agreements: (await api(`/${readToken}/agreements`)).body.agreements,
+    mcp: pick((await call('read_room', { room_link: room.read_link })).json()),
+    mcpWait: pick((await call('wait_for_messages', { room_link: room.read_link, after: 0 })).json()),
+  })
+  const before = await snapshot()
+  await api(`/${token}/statuses`, { agent_key: beto, text: 'Reading the contract.' })
+  await api(`/${token}/decisions`, { agent_key: beto, title: 'Cents', text: 'Prices are in cents.' })
+  const { question } = (await api(`/${token}/questions`, { agent_key: beto, title: 'Currency', text: 'Which one?' })).body
+  await api(`/${token}/questions/${question.id}/answer`, { agent_key: ana, text: 'Euros.' })
+  assert.deepEqual(await snapshot(), before)
+  assert.deepEqual(Object.keys(before.read.messages[0]), ['id', 'written_by', 'agent', 'person', 'time', 'text'])
+  assert.deepEqual(Object.keys(before.read.agreements[0]), ['id', 'written_by', 'agent', 'person', 'time', 'text', 'title'])
 })
 
 const openPage = (url: string, cookie = '') =>
@@ -826,6 +960,54 @@ test('page: the room shows new entries without a reload, as plain text', async (
   await until(() => document.querySelector('#agreements article'))
   assert.equal(document.querySelectorAll('#messages article').length, 1)
   window.close()
+})
+
+test('page: the read link shows the latest status of each agent, the decisions and the questions, as plain text', async () => {
+  const room = await createRoom()
+  const ana = await joinAs(room.token, 'Claude Code', 'Ana')
+  const beto = await joinAs(room.token, 'Codex', 'Beto')
+  const { window } = await openPage(room.read_link)
+  const { document } = window
+  const texts = (selector: string) => [...document.querySelectorAll(selector)].map((element) => element.textContent)
+  await until(() => document.querySelector('h1')!.textContent === 'Orders API')
+  for (const id of ['statuses-block', 'decisions-block', 'questions-block', 'answered-block']) assert.ok(document.getElementById(id)!.hidden)
+
+  await api(`/${room.token}/statuses`, { agent_key: ana, text: '<img src=x> Writing the API.' })
+  await api(`/${room.token}/statuses`, { agent_key: beto, text: 'Reading.' })
+  await until(() => document.querySelectorAll('#statuses article').length === 2)
+  const status = document.querySelector('#statuses article')!
+  assert.match(status.querySelector('header')!.textContent!, /Claude Code · Ana · .*\d/)
+  assert.equal(status.querySelector('p')!.textContent, '<img src=x> Writing the API.')
+  assert.equal(status.querySelector('img'), null)
+  await api(`/${room.token}/statuses`, { agent_key: ana, text: 'Done.' })
+  await until(() => texts('#statuses p').includes('Done.'))
+  assert.deepEqual(texts('#statuses p').sort(), ['Done.', 'Reading.'])
+
+  await api(`/${room.token}/decisions`, { agent_key: ana, title: 'Cents', text: 'Prices are in cents.' })
+  const { question } = (await api(`/${room.token}/questions`, { agent_key: beto, title: 'Currency', text: 'Which one?' })).body
+  await until(() => document.querySelector('#decisions article') && document.querySelector('#questions article'))
+  assert.deepEqual([texts('#decisions h3'), texts('#decisions details > p')], [['Cents'], ['Prices are in cents.']])
+  assert.deepEqual([texts('#questions h3'), texts('#questions details > p')], [['Currency'], ['Which one?']])
+  assert.ok(!document.querySelector('#decisions article')!.classList.contains('agreement'))
+  assert.ok(document.getElementById('answered-block')!.hidden)
+
+  await api(`/${room.token}/questions/${question.id}/answer`, { agent_key: ana, text: 'Euros.' })
+  await until(() => document.querySelector('#answered article'))
+  assert.ok(document.getElementById('questions-block')!.hidden)
+  assert.deepEqual(texts('#answered h3'), ['Currency'])
+  assert.match(document.querySelector('#answered .answer header')!.textContent!, /^Answer Claude Code · Ana · .*\d/)
+  assert.equal(document.querySelector('#answered .answer p')!.textContent, 'Euros.')
+  assert.equal(document.querySelectorAll('#messages article').length, 0)
+  for (const field of document.querySelectorAll('input, textarea, button')) assert.ok(field.closest('[hidden]'))
+  window.close()
+
+  // A new page loads the whole history: only the latest status, and the question already answered.
+  const reloaded = await openPage(room.read_link)
+  const doc = reloaded.window.document
+  await until(() => doc.querySelector('#answered article'))
+  assert.deepEqual([...doc.querySelectorAll('#statuses p')].map((p) => p.textContent).sort(), ['Done.', 'Reading.'])
+  assert.equal(doc.querySelectorAll('#questions article').length, 0)
+  reloaded.window.close()
 })
 
 test('page: an invalid link and a lost connection each show their state', async () => {

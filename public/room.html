@@ -17,9 +17,14 @@
   </section>
 
   <div id="room" class="room" hidden>
-    <aside class="agreements" tabindex="0" aria-labelledby="agreements-title">
+    <aside class="agreements" tabindex="0" aria-label="Agreements and highlights">
       <h2 id="agreements-title" class="label">Agreements</h2>
       <section id="agreements"><p class="empty">No agreement yet.</p></section>
+      <!-- The highlights of the agents. Each section shows only when it has entries. -->
+      <div id="statuses-block" hidden><h2 class="label">Statuses</h2><section id="statuses"></section></div>
+      <div id="decisions-block" hidden><h2 class="label">Decisions</h2><section id="decisions"></section></div>
+      <div id="questions-block" hidden><h2 class="label">Open questions</h2><section id="questions"></section></div>
+      <div id="answered-block" hidden><h2 class="label">Answered questions</h2><section id="answered"></section></div>
     </aside>
 
     <div class="column">

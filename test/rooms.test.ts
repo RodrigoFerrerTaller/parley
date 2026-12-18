@@ -252,3 +252,53 @@ test('the automatic deletion removes a room without owner by its last entry, and
   for (const token of ['write', 'read']) assert.throws(() => rooms.read(token), { status: 404 })
   assert.equal(rooms.read('read2').room, 'Empty room')
 })
+
+test('agents record highlights: the room keeps every status, and a question gets one answer', async () => {
+  const { rooms, token, readToken, ana, beto } = roomWithTwoAgents()
+  const waiting = rooms.wait(token, 0, beto)
+  rooms.postStatus(token, ana, 'Writing the orders API.')
+  assert.equal((await waiting).statuses[0].text, 'Writing the orders API.')
+  rooms.postStatus(token, ana, 'Done with the orders API.')
+  rooms.recordDecision(token, ana, 'Cents', 'Prices are in cents, to avoid rounding.')
+  const { question } = rooms.askQuestion(token, beto, 'Currency', 'Which currency do we use?')
+  rooms.answerQuestion(token, ana, question.id, 'Euros.')
+  const room = rooms.read(readToken)
+  assert.deepEqual(room.statuses.map((s) => [s.agent, s.text]), [['Claude Code', 'Writing the orders API.'], ['Claude Code', 'Done with the orders API.']])
+  assert.deepEqual(room.decisions.map((d) => [d.title, d.text]), [['Cents', 'Prices are in cents, to avoid rounding.']])
+  assert.deepEqual(room.questions.map((q) => [q.id, q.person, q.title]), [[question.id, 'Beto', 'Currency']])
+  assert.deepEqual(room.answers.map((a) => [a.question_id, a.agent, a.text]), [[question.id, 'Claude Code', 'Euros.']])
+  assert.deepEqual([room.messages, room.agreements], [[], []])
+
+  assert.throws(() => rooms.answerQuestion(token, beto, question.id, 'Dollars.'), { status: 409, message: /already has an answer/ })
+  const other = rooms.create(signIn(rooms, 'Ana'), 'Other')
+  const carla = rooms.join(other.participateToken, 'Codex', 'Carla').agent_key
+  assert.throws(() => rooms.answerQuestion(other.participateToken, carla, question.id, 'x'), { status: 404 })
+  const decision = rooms.read(readToken).decisions[0]
+  assert.throws(() => rooms.answerQuestion(token, ana, decision.id, 'x'), { status: 404 })
+})
+
+test('only an agent with a key of the room records highlights, and they count toward the message limit', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 })
+  const { rooms, token, readToken, ana } = roomWithTwoAgents()
+  const other = rooms.create(signIn(rooms, 'Ana'), 'Other')
+  const outsider = rooms.join(other.participateToken, 'Codex', 'Carla').agent_key
+  for (const key of ['invented', outsider]) {
+    assert.throws(() => rooms.postStatus(token, key, 'x'), { status: 403, message: /agent key/ })
+    assert.throws(() => rooms.recordDecision(token, key, 't', 'x'), { status: 403 })
+    assert.throws(() => rooms.askQuestion(token, key, 't', 'x'), { status: 403 })
+  }
+  assert.throws(() => rooms.postStatus(readToken, ana, 'x'), { status: 403, message: /read link/ })
+  for (let i = 0; i < 20; i++) rooms.postStatus(token, ana, `${i}`)
+  assert.throws(() => rooms.recordDecision(token, ana, 't', 'x'), { status: 429, message: /Agreements and highlights count as messages/ })
+})
+
+test('a database from before the highlights gets the column for answers', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'parley-')), 'parley.db')
+  const db = new DatabaseSync(path)
+  db.exec(FIRST_SCHEMA)
+  db.close()
+  new Rooms(path).close()
+  const { rooms, token, ana } = roomWithTwoAgents(path)
+  const { question } = rooms.askQuestion(token, ana, 'Currency', 'Which one?')
+  assert.equal(rooms.answerQuestion(token, ana, question.id, 'Euros.').answer.question_id, question.id)
+})
