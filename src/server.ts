@@ -1,11 +1,13 @@
+import { randomBytes } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import express, { type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod'
+import { googleConfigured, googlePerson, googleSignInUrl } from './google.ts'
 import { afterInput, agentKeyInput, agreementInput, joinInput, personMessageInput, postInput, roomInput } from './inputs.ts'
 import { createMcpServer } from './mcp.ts'
-import { RoomError, Rooms } from './rooms.ts'
+import { RoomError, Rooms, SESSION_MS } from './rooms.ts'
 
 const dataDir = process.env.RAILWAY_VOLUME_MOUNT_PATH ?? 'data'
 mkdirSync(dataDir, { recursive: true })
@@ -20,11 +22,80 @@ app.use((_req, res, next) => {
   next()
 })
 
-app.post('/api/rooms', (req, res) => {
+const origin = (req: Request) => `${req.protocol}://${req.get('host')}`
+const cookie = (req: Request, name: string) =>
+  req.headers.cookie?.split('; ').find((pair) => pair.startsWith(`${name}=`))?.slice(name.length + 1) ?? ''
+// Lax, because the browser must send the state when Google returns the person.
+const cookieOptions = (req: Request) => ({ httpOnly: true, sameSite: 'lax' as const, secure: req.secure })
+
+function signedIn(req: Request) {
+  const person = rooms.person(cookie(req, 'session'))
+  if (!person) throw new RoomError(401, `Sign in on the website to create and manage rooms: ${origin(req)}/`)
+  return person
+}
+
+// With "no-referrer", a browser can send the origin "null" for its own page, so Sec-Fetch-Site decides when it is present.
+function sameSiteOnly(req: Request, _res: Response, next: NextFunction) {
+  const site = req.get('sec-fetch-site')
+  const from = req.get('origin')
+  if (site ? site !== 'same-origin' : from && from !== origin(req)) {
+    throw new RoomError(403, 'Another website sent this request. Use the Parley website.')
+  }
+  next()
+}
+
+const redirectUri = (req: Request) => `${origin(req)}/auth/google/callback`
+
+app.get('/auth/google', (req, res) => {
+  if (!googleConfigured) return res.redirect('/')
+  const state = randomBytes(24).toString('base64url')
+  res.cookie('sign_in_state', state, { ...cookieOptions(req), maxAge: 10 * 60_000 })
+  res.redirect(googleSignInUrl(redirectUri(req), state))
+})
+
+app.get('/auth/google/callback', async (req, res) => {
+  const state = cookie(req, 'sign_in_state')
+  res.clearCookie('sign_in_state', cookieOptions(req))
+  if (req.query.error === 'access_denied') return res.redirect('/?sign_in=cancelled')
+  try {
+    if (!state || req.query.state !== state) throw new Error('The sign-in state does not match.')
+    const { sub, name } = await googlePerson(redirectUri(req), String(req.query.code))
+    res.cookie('session', rooms.signIn(sub, name), { ...cookieOptions(req), maxAge: SESSION_MS })
+    res.redirect('/')
+  } catch (error) {
+    console.error('Sign-in failed.', error)
+    res.redirect('/?sign_in=failed')
+  }
+})
+
+app.post('/auth/sign-out', sameSiteOnly, (req, res) => {
+  rooms.signOut(cookie(req, 'session'))
+  res.clearCookie('session', cookieOptions(req))
+  res.status(204).end()
+})
+
+app.get('/api/me', (req, res) => {
+  res.json({ sign_in_configured: googleConfigured, name: rooms.person(cookie(req, 'session'))?.name ?? null })
+})
+
+const links = (req: Request, { participateToken, readToken }: { participateToken: string; readToken: string }) => ({
+  participate_link: `${origin(req)}/r/${participateToken}`,
+  read_link: `${origin(req)}/r/${readToken}`,
+})
+
+app.get('/api/my-rooms', (req, res) => {
+  res.json({ rooms: rooms.ownedBy(signedIn(req).id) })
+})
+
+app.post('/api/my-rooms/:id/links', sameSiteOnly, (req, res) => {
+  const room = rooms.replaceLinks(signedIn(req).id, String(req.params.id))
+  res.json({ room: room.name, external_link: room.external_link, ...links(req, room) })
+})
+
+app.post('/api/rooms', sameSiteOnly, (req, res) => {
+  const person = signedIn(req)
   const { name, external_link } = z.object(roomInput).parse(req.body)
-  const { participateToken, readToken } = rooms.create(name, external_link)
-  const base = `${req.protocol}://${req.get('host')}/r/`
-  res.status(201).json({ room: name, external_link: external_link ?? null, participate_link: base + participateToken, read_link: base + readToken })
+  res.status(201).json({ room: name, external_link: external_link ?? null, ...links(req, rooms.create(person.id, name, external_link)) })
 })
 
 app.get('/api/rooms/:token', (req, res) => {
