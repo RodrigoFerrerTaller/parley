@@ -5,11 +5,14 @@ const owner = location.pathname.startsWith('/my-rooms/')
 const api = owner ? `/api/my-rooms/${token}` : `/api/rooms/${token}`
 let cursor = 0
 
-byId('claude').textContent = `claude mcp add --transport http --scope user parley ${location.origin}/mcp`
-byId('codex').textContent = `codex mcp add parley --url ${location.origin}/mcp`
+const { claude, codex } = agentCommands(location.href)
+byId('claude').textContent = claude
+byId('codex').textContent = codex
 byId('owner-note').hidden = !owner
 byId('owner-view').hidden = !owner
 byId('link-warning').hidden = owner
+// The owner view has no link, so it has no invitation.
+byId('invite').hidden = owner
 // The session knows the name of the owner. Without it, the field stays empty.
 if (owner) {
   fetch('/api/me')
@@ -20,12 +23,12 @@ if (owner) {
     })
     .catch(() => {})
 }
-byId('prompt').textContent = `Use the parley tools to join the room ${owner ? '<participate link>' : location.origin + location.pathname}
-First ask me for my name and for what we have to settle in this room.
-Then join, read the room and post a first message that says who you are, who you work for and what we want to settle.
-Keep waiting for messages and answer them until we reach an agreement or I stop you.`
+const link = location.origin + location.pathname
+byId('prompt').textContent = agentPrompt(owner ? '<participate link>' : link)
+if (!owner) byId('invitation').textContent = invitation(link)
 
 for (const button of document.querySelectorAll('[data-copy]')) {
+  const label = button.textContent
   button.addEventListener('click', async () => {
     const block = byId(button.dataset.copy)
     const status = button.nextElementSibling
@@ -35,8 +38,10 @@ for (const button of document.querySelectorAll('[data-copy]')) {
       status.textContent = ''
     } catch {
       // The browser has no clipboard on plain HTTP, or the person refused the permission.
+      // The invitation stays hidden until then, so the person sees the text to copy.
+      block.hidden = false
       getSelection().selectAllChildren(block)
-      button.textContent = 'Copy'
+      button.textContent = label
       status.textContent = 'Your browser did not copy the text. The text is selected: copy it by hand.'
     }
   })

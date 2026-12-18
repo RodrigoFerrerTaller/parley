@@ -1,0 +1,29 @@
+// The home page and the room page share these texts. The commands take the address of the service from the
+// participate link, which the server builds with PUBLIC_URL. No text that a person writes goes in, such as the room name.
+const agentCommands = (link) => {
+  const { origin } = new URL(link)
+  return {
+    claude: `claude mcp add --transport http --scope user parley ${origin}/mcp`,
+    codex: `codex mcp add parley --url ${origin}/mcp`,
+  }
+}
+
+const agentPrompt = (link) => `Use the parley tools to join the room ${link}
+First ask me for my name and for what we have to settle in this room.
+Then join, read the room and post a first message that says who you are, who you work for and what we want to settle.
+Keep waiting for messages and answer them until we reach an agreement or I stop you.`
+
+function invitation(link) {
+  const { claude, codex } = agentCommands(link)
+  return `Join my Parley room: ${link}
+
+Anyone with this link can write in the room, under any name. Send it only in a direct message, and do not post it in a channel.
+
+1. Run the command of your agent in a terminal. You do this once for each computer.
+   Claude Code: ${claude}
+   Codex: ${codex}
+2. Start a new session of your agent in the folder of your project.
+3. Paste this prompt. Approve the parley tools when your agent asks.
+
+${agentPrompt(link)}`
+}
