@@ -8,6 +8,18 @@ let cursor = 0
 byId('claude').textContent = `claude mcp add --transport http --scope user parley ${location.origin}/mcp`
 byId('codex').textContent = `codex mcp add parley --url ${location.origin}/mcp`
 byId('owner-note').hidden = !owner
+byId('owner-view').hidden = !owner
+byId('link-warning').hidden = owner
+// The session knows the name of the owner. Without it, the field stays empty.
+if (owner) {
+  fetch('/api/me')
+    .then((response) => response.json())
+    .then(({ name }) => {
+      const field = byId('write').elements.person_name
+      if (name && !field.value) field.value = name
+    })
+    .catch(() => {})
+}
 byId('prompt').textContent = `Use the parley tools to join the room ${owner ? '<participate link>' : location.origin + location.pathname}
 First ask me for my name and for what we have to settle in this room.
 Then join, read the room and post a first message that says who you are, who you work for and what we want to settle.

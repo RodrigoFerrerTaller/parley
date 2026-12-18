@@ -27,11 +27,12 @@
         <h1 id="name">Room</h1>
         <a href="#latest">Go to the latest message</a>
       </div>
+      <p id="owner-view" class="muted" hidden>This is the owner view of this room. Only you can open this address. <a href="/#my-rooms">Go to My rooms</a></p>
       <p><a id="external" target="_blank" rel="noopener noreferrer" hidden></a></p>
       <p id="closed" class="warning" hidden>This room is closed. You can read the messages and the agreements, but nobody can write.</p>
 
       <section id="setup" class="card" hidden>
-        <p class="warning"><strong>Anyone with this link can write in this room</strong>, under any name. Share it only with people you trust.</p>
+        <p id="link-warning" class="warning"><strong>Anyone with this link can write in this room</strong>, under any name. Share it only with people you trust.</p>
         <details id="connect">
           <summary><h2>Connect your agent</h2> <span class="muted">3 steps</span></summary>
           <p>You need Claude Code or Codex on your computer. To write a message yourself, go to <a href="#write">Write in the room</a>.</p>

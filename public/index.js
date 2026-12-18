@@ -122,7 +122,7 @@ async function showRooms() {
         room.closed ? ['Reopen', () => change(room, 'reopen')] : ['Close', () => change(room, 'close')],
         ['Delete', () => askToDelete(room)],
       ]) {
-        const button = Object.assign(document.createElement('button'), { type: 'button', className: 'secondary', textContent: label })
+        const button = Object.assign(document.createElement('button'), { type: 'button', className: label === 'Delete' ? 'secondary delete' : 'secondary', textContent: label })
         button.addEventListener('click', onClick)
         actions.append(button)
       }
@@ -167,6 +167,8 @@ async function start() {
     byId('account').hidden = byId('create').hidden = byId('my-rooms').hidden = name === null
     byId('person').textContent = name
     if (name !== null) showRooms()
+    // The section loads hidden, so the browser does not jump to it by itself.
+    if (name !== null && location.hash === '#my-rooms') byId('my-rooms').scrollIntoView()
   } catch {
     byId('notice').textContent = 'No connection to Parley. Reload the page.'
   }

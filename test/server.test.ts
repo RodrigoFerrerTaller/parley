@@ -659,6 +659,9 @@ test('page: an owner opens, renames, closes, reopens and deletes a room from My 
   await until(() => item())
   const [{ id }] = await myRooms(cookie)
   assert.equal(document.querySelector<HTMLAnchorElement>('#rooms a')!.getAttribute('href'), `/my-rooms/${id}`)
+  const last = document.querySelector<HTMLButtonElement>('#rooms button:last-of-type')!
+  assert.equal(last.textContent, 'Delete')
+  assert.ok(last.classList.contains('delete'))
 
   button('Rename').click()
   const name = document.querySelector<HTMLInputElement>('#rename [name=name]')!
@@ -709,12 +712,19 @@ test('page: the owner room shows the messages, the invitation without a link and
   assert.ok(!byId('prompt').textContent!.includes('/my-rooms/'))
   assert.match(byId('owner-note').textContent!, /replace the links in My rooms/)
   assert.ok(byId('closed').hidden)
+  assert.ok(byId('link-warning').hidden)
+  assert.ok(!byId('owner-view').hidden)
+  assert.equal(byId('owner-view').querySelector('a')!.getAttribute('href'), '/#my-rooms')
 
-  document.querySelector<HTMLInputElement>('[name=person_name]')!.value = 'Nora'
+  // The name comes from the session, and the owner can change it.
+  const personName = document.querySelector<HTMLInputElement>('[name=person_name]')!
+  await until(() => personName.value === 'Nora')
+  personName.value = 'Nora P.'
   document.querySelector<HTMLTextAreaElement>('[name=text]')!.value = 'From the owner page.'
   document.querySelector<HTMLButtonElement>('#write button')!.click()
   await until(() => document.querySelectorAll('#messages article').length === 2)
   assert.equal((await api(`/${room.token}`)).body.messages[1].written_by, 'person')
+  assert.equal((await api(`/${room.token}`)).body.messages[1].person, 'Nora P.')
 
   await send(`/api/my-rooms/${id}/close`, {}, { cookie })
   await until(() => !byId('closed').hidden)
@@ -747,6 +757,8 @@ test('page: the participate link shows the setup steps and lets a person write',
   const byId = (id: string) => document.getElementById(id)!
   await until(() => !byId('setup').hidden && !byId('write').hidden)
   assert.match(byId('setup').textContent!, /Anyone with this link can write in this room/)
+  assert.ok(!byId('link-warning').hidden)
+  assert.ok(byId('owner-view').hidden)
   assert.equal(byId('claude').textContent, `claude mcp add --transport http --scope user parley ${base}/mcp`)
   assert.equal(byId('codex').textContent, `codex mcp add parley --url ${base}/mcp`)
   assert.ok(byId('prompt').textContent!.includes(room.participate_link))
@@ -825,6 +837,7 @@ test('page: an invalid link and a lost connection each show their state', async 
 
   const room = await openPage((await createRoom()).read_link)
   await until(() => shown(room, 'room'))
+  assert.ok(!shown(room, 'owner-view'))
   const { fetch } = room.window
   const error = room.window.document.getElementById('error')!
   room.window.fetch = () => Promise.reject(new TypeError('offline'))
