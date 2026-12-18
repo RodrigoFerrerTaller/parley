@@ -4,6 +4,9 @@ import { DatabaseSync } from 'node:sqlite'
 
 const WAIT_MS = 25_000 // Codex stops a tool call after 60 seconds by default.
 const MESSAGES_PER_MINUTE = 20
+const ROOMS_PER_DAY = 10
+const DAY_MS = 24 * 60 * 60_000
+export const SESSION_MS = 30 * DAY_MS
 
 export class RoomError extends Error {
   status: number
@@ -79,20 +82,89 @@ export class Rooms {
       );
       CREATE INDEX IF NOT EXISTS entries_by_room ON entries (room_id, id);
       CREATE INDEX IF NOT EXISTS entries_by_agent ON entries (agent_id, time);
+      CREATE TABLE IF NOT EXISTS people (
+        id INTEGER PRIMARY KEY,
+        google_id TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS sessions (
+        token_hash TEXT PRIMARY KEY,
+        person_id INTEGER NOT NULL REFERENCES people(id),
+        expires INTEGER NOT NULL
+      );
     `)
+    // The first version had no owners. Its rooms keep NULL in both columns.
+    if (!this.#db.prepare(`SELECT 1 FROM pragma_table_info('rooms') WHERE name = 'owner_id'`).get()) {
+      this.#db.exec(`
+        BEGIN;
+        ALTER TABLE rooms ADD COLUMN owner_id INTEGER REFERENCES people(id);
+        ALTER TABLE rooms ADD COLUMN created INTEGER;
+        CREATE INDEX rooms_by_owner ON rooms (owner_id, created);
+        COMMIT;
+      `)
+    }
   }
 
   close() {
     this.#db.close()
   }
 
-  create(name: string, externalLink?: string) {
+  // Returns the token of a new session.
+  signIn(googleId: string, name: string) {
+    const { id } = this.#db
+      .prepare(
+        `INSERT INTO people (google_id, name) VALUES (?, ?)
+         ON CONFLICT (google_id) DO UPDATE SET name = excluded.name RETURNING id`,
+      )
+      .get(googleId, name) as { id: number }
+    const session = newSecret()
+    const now = Date.now()
+    this.#db.prepare('DELETE FROM sessions WHERE expires <= ?').run(now)
+    this.#db.prepare('INSERT INTO sessions (token_hash, person_id, expires) VALUES (?, ?, ?)').run(hash(session), id, now + SESSION_MS)
+    return session
+  }
+
+  signOut(session: string) {
+    this.#db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hash(session))
+  }
+
+  person(session: string) {
+    return this.#db
+      .prepare('SELECT people.id, people.name FROM sessions JOIN people ON people.id = person_id WHERE token_hash = ? AND expires > ?')
+      .get(hash(session), Date.now()) as { id: number; name: string } | undefined
+  }
+
+  create(ownerId: number, name: string, externalLink?: string) {
+    const now = Date.now()
+    const { created } = this.#db
+      .prepare('SELECT count(*) AS created FROM rooms WHERE owner_id = ? AND created > ?')
+      .get(ownerId, now - DAY_MS) as { created: number }
+    if (created >= ROOMS_PER_DAY) {
+      throw new RoomError(429, `The limit is ${ROOMS_PER_DAY} new rooms in 24 hours for each person. The service did not create this room. Try again later.`)
+    }
     const participateToken = newSecret()
     const readToken = newSecret()
     this.#db
-      .prepare('INSERT INTO rooms (name, external_link, participate_hash, read_hash) VALUES (?, ?, ?, ?)')
-      .run(name, externalLink ?? null, hash(participateToken), hash(readToken))
+      .prepare('INSERT INTO rooms (name, external_link, participate_hash, read_hash, owner_id, created) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(name, externalLink ?? null, hash(participateToken), hash(readToken), ownerId, now)
     return { participateToken, readToken }
+  }
+
+  ownedBy(ownerId: number) {
+    const rows = this.#db
+      .prepare('SELECT id, name, created FROM rooms WHERE owner_id = ? ORDER BY id DESC')
+      .all(ownerId) as { id: number; name: string; created: number }[]
+    return rows.map((row) => ({ ...row, created: new Date(row.created).toISOString() }))
+  }
+
+  replaceLinks(ownerId: number, roomId: string) {
+    const participateToken = newSecret()
+    const readToken = newSecret()
+    const room = this.#db
+      .prepare('UPDATE rooms SET participate_hash = ?, read_hash = ? WHERE id = ? AND owner_id = ? RETURNING name, external_link')
+      .get(hash(participateToken), hash(readToken), roomId, ownerId) as Pick<Room, 'name' | 'external_link'> | undefined
+    if (!room) throw new RoomError(404, 'You have no room with this ID.')
+    return { ...room, participateToken, readToken }
   }
 
   join(token: string, agent: string, person: string) {
@@ -135,8 +207,10 @@ export class Rooms {
     const hasNews = this.#db
       .prepare('SELECT 1 FROM entries WHERE room_id = ? AND id > ? AND agent_id <> ? LIMIT 1')
       .get(room.id, after, self)
-    if (!hasNews && !(await this.#nextEntry(room.id, self))) {
-      return { status: 'nothing_new' as const, messages: [], agreements: [], cursor: after }
+    if (!hasNews) {
+      const found = await this.#nextEntry(room.id, self)
+      this.#room(token) // The owner may have replaced the links during the wait.
+      if (!found) return { status: 'nothing_new' as const, messages: [], agreements: [], cursor: after }
     }
     return { status: 'new' as const, ...this.#entriesAfter(room.id, after) }
   }

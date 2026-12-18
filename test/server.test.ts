@@ -14,9 +14,9 @@ let server: ChildProcess
 let base: string
 let output = ''
 
-async function start() {
-  server = spawn(process.execPath, ['src/server.ts'], {
-    env: { ...process.env, PORT: '0', RAILWAY_VOLUME_MOUNT_PATH: dataDir },
+async function start(google = { GOOGLE_CLIENT_ID: 'test-client', GOOGLE_CLIENT_SECRET: 'test-secret' }) {
+  server = spawn(process.execPath, ['--import', './test/fake-google.ts', 'src/server.ts'], {
+    env: { ...process.env, PORT: '0', RAILWAY_VOLUME_MOUNT_PATH: dataDir, ...google },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   for (const stream of [server.stdout!, server.stderr!]) stream.on('data', (data) => (output += data))
@@ -29,22 +29,41 @@ async function stop() {
   await once(server, 'exit')
 }
 
-before(start)
+before(() => start())
 after(stop)
 
-async function api(path: string, body?: object) {
-  const response = await fetch(`${base}/api/rooms${path}`, {
+async function api(path: string, body?: object, headers: Record<string, string> = {}) {
+  return send(`/api/rooms${path}`, body, headers)
+}
+
+async function send(path: string, body?: object, headers: Record<string, string> = {}) {
+  const response = await fetch(base + path, {
     method: body ? 'POST' : 'GET',
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...headers },
     body: body && JSON.stringify(body),
   })
-  return { status: response.status, body: await response.json() }
+  return { status: response.status, body: response.status === 204 ? null : await response.json() }
+}
+
+const visit = (path: string, cookie = '') => fetch(base + path, { redirect: 'manual', headers: { cookie } })
+const cookieOf = (response: Response, name: string) =>
+  response.headers.getSetCookie().find((c) => c.startsWith(`${name}=`))?.split(';')[0] ?? ''
+
+// Follows the sign-in and returns the session cookie. See fake-google.ts for the codes.
+async function signIn(code: string) {
+  const toGoogle = await visit('/auth/google')
+  const state = new URL(toGoogle.headers.get('location')!).searchParams.get('state')
+  const back = await visit(`/auth/google/callback?state=${state}&code=${code}`, cookieOf(toGoogle, 'sign_in_state'))
+  return { cookie: cookieOf(back, 'session'), location: back.headers.get('location') }
 }
 
 const tokenOf = (link: string) => link.split('/r/')[1]
 
-async function createRoom(external_link?: string) {
-  const { body } = await api('', { name: 'Orders API', external_link })
+// Each room gets its own owner, because a person can create only 10 rooms.
+let owners = 0
+async function createRoom(external_link?: string, cookie?: string) {
+  cookie ??= (await signIn(`owner-${owners++}`)).cookie
+  const { body } = await api('', { name: 'Orders API', external_link }, { cookie })
   return { ...body, token: tokenOf(body.participate_link), readToken: tokenOf(body.read_link) }
 }
 
@@ -56,7 +75,122 @@ test('a new room has two links and keeps its external link', async () => {
   assert.ok(room.participate_link.startsWith(`${base}/r/`))
   assert.notEqual(room.participate_link, room.read_link)
   assert.equal((await api(`/${room.readToken}`)).body.external_link, 'https://example.com/work-order/7')
-  assert.equal((await api('', { name: 'x', external_link: 'javascript:alert(1)' })).status, 400)
+  const { cookie } = await signIn('Ana')
+  assert.equal((await api('', { name: 'x', external_link: 'javascript:alert(1)' }, { cookie })).status, 400)
+})
+
+const myRooms = async (cookie: string) => (await send('/api/my-rooms', undefined, { cookie })).body.rooms
+
+test('sign-in asks Google only for the basic identity and protects its cookies', async () => {
+  const response = await visit('/auth/google')
+  const url = new URL(response.headers.get('location')!)
+  assert.equal(url.origin + url.pathname, 'https://accounts.google.com/o/oauth2/v2/auth')
+  assert.equal(url.searchParams.get('scope'), 'openid profile')
+  assert.equal(url.searchParams.get('redirect_uri'), `${base}/auth/google/callback`)
+  assert.match(response.headers.getSetCookie()[0], /HttpOnly; SameSite=Lax/)
+
+  const proxied = await fetch(`${base}/auth/google`, { redirect: 'manual', headers: { 'x-forwarded-proto': 'https' } })
+  assert.match(new URL(proxied.headers.get('location')!).searchParams.get('redirect_uri')!, /^https:/)
+  assert.match(proxied.headers.getSetCookie()[0], /; Secure/)
+})
+
+test('a cancelled or failed sign-in returns to Parley without a session', async () => {
+  const cancelled = await visit('/auth/google/callback?error=access_denied')
+  assert.equal(cancelled.headers.get('location'), '/?sign_in=cancelled')
+  for (const code of ['bad', 'other-app']) assert.deepEqual(await signIn(code), { cookie: '', location: '/?sign_in=failed' })
+  for (const cookie of ['', 'sign_in_state=mine']) {
+    const forged = await visit('/auth/google/callback?state=theirs&code=Ana', cookie)
+    assert.equal(forged.headers.get('location'), '/?sign_in=failed')
+    assert.equal(cookieOf(forged, 'session'), '')
+  }
+})
+
+test('a room needs a signed-in person', async () => {
+  for (const cookie of ['', 'session=invented']) {
+    const refused = await api('', { name: 'Orders API' }, { cookie })
+    assert.equal(refused.status, 401)
+    assert.match(refused.body.error, /Sign in on the website/)
+    assert.equal((await send('/api/my-rooms', undefined, { cookie })).status, 401)
+    assert.equal((await send('/api/my-rooms/1/links', {}, { cookie })).status, 401)
+  }
+})
+
+test('another website cannot create a room, replace links or sign a person out', async () => {
+  const { cookie } = await signIn('Carla')
+  const room = await createRoom(undefined, cookie)
+  const [{ id }] = await myRooms(cookie)
+  for (const from of [{ origin: 'https://evil.example' }, { origin: 'null' }, { 'sec-fetch-site': 'cross-site' }, { 'sec-fetch-site': 'same-site', origin: base }]) {
+    const headers = { cookie, ...from } as Record<string, string>
+    assert.equal((await api('', { name: 'x' }, headers)).status, 403)
+    assert.equal((await send(`/api/my-rooms/${id}/links`, {}, headers)).status, 403)
+    assert.equal((await send('/auth/sign-out', {}, headers)).status, 403)
+  }
+  assert.equal((await myRooms(cookie)).length, 1)
+  assert.equal((await api(`/${room.token}`)).status, 200)
+  // A browser sends the origin "null" for Parley's own page under its referrer policy.
+  assert.equal((await api('', { name: 'x' }, { cookie, origin: 'null', 'sec-fetch-site': 'same-origin' })).status, 201)
+})
+
+test('an owner replaces the links; the old ones look like an unknown room in HTTP and MCP', async () => {
+  const { cookie } = await signIn('Dora')
+  const old = await createRoom('https://example.com/work-order/7', cookie)
+  const agent_key = await joinAs(old.token, 'Codex', 'Dora')
+  await api(`/${old.token}/messages`, { agent_key, text: 'hello' })
+  await api(`/${old.token}/agreements`, { agent_key, title: 'Contract', text: 'GET /orders' })
+  const before = (await api(`/${old.token}`)).body
+  const [room] = await myRooms(cookie)
+  assert.deepEqual(Object.keys(room), ['id', 'name', 'created'])
+  assert.ok(Math.abs(Date.parse(room.created) - Date.now()) < 5000)
+
+  const other = (await signIn('Eva')).cookie
+  assert.deepEqual(await myRooms(other), [])
+  const refused = await send(`/api/my-rooms/${room.id}/links`, {}, { cookie: other })
+  assert.equal(refused.status, 404)
+  assert.deepEqual(refused, await send('/api/my-rooms/999999/links', {}, { cookie: other }))
+  assert.equal((await api(`/${old.token}`)).status, 200)
+
+  const { body } = await send(`/api/my-rooms/${room.id}/links`, {}, { cookie })
+  assert.deepEqual((await api(`/${tokenOf(body.participate_link)}`)).body, before)
+  assert.deepEqual((await api(`/${tokenOf(body.read_link)}`)).body, { ...before, link: 'read' })
+  assert.equal((await api(`/${tokenOf(body.participate_link)}/messages`, { agent_key, text: 'still here' })).status, 201)
+
+  const { call } = await mcpClient()
+  const unknown = await call('read_room', { room_link: `${base}/r/no-such-room` })
+  for (const [token, room_link] of [[old.token, old.participate_link], [old.readToken, old.read_link]]) {
+    assert.deepEqual(await api(`/${token}`), await api('/no-such-room'))
+    const result = await call('read_room', { room_link })
+    assert.ok(result.isError)
+    assert.equal(result.text, unknown.text)
+  }
+})
+
+test('a session survives a restart and ends with the sign-out', async () => {
+  const { cookie } = await signIn('Fabio')
+  await stop()
+  await start()
+  assert.equal((await send('/api/me', undefined, { cookie })).body.name, 'Fabio')
+  assert.equal((await api('', { name: 'x' }, { cookie })).status, 201)
+  assert.equal((await send('/auth/sign-out', {}, { cookie })).status, 204)
+  assert.equal((await api('', { name: 'x' }, { cookie })).status, 401)
+  assert.equal((await send('/api/my-rooms', undefined, { cookie })).status, 401)
+})
+
+test('without the Google variables, rooms work and the home page says that sign-in is not configured', async () => {
+  const { token } = await createRoom()
+  await stop()
+  await start({ GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '' })
+  try {
+    assert.ok(await joinAs(token, 'Codex', 'Ana'))
+    assert.equal((await visit('/auth/google')).headers.get('location'), '/')
+    const { window } = await openPage(`${base}/`)
+    const hidden = (id: string) => window.document.getElementById(id)!.hidden
+    await until(() => !hidden('not-configured'))
+    assert.deepEqual(['sign-in', 'create', 'my-rooms'].map(hidden), [true, true, true])
+    window.close()
+  } finally {
+    await stop()
+    await start()
+  }
 })
 
 test('HTTP: agents join, post, wait and record; the read token returns the agreements', async () => {
@@ -254,11 +388,11 @@ test('MCP: a wait without news ends with nothing_new and can repeat', async () =
   assert.equal((await again).json().messages[0].text, 'late')
 })
 
-const openPage = (url: string) =>
+const openPage = (url: string, cookie = '') =>
   JSDOM.fromURL(url, {
     runScripts: 'dangerously',
     beforeParse(window) {
-      window.fetch = (path, init) => fetch(new URL(String(path), url), init)
+      window.fetch = (path, init) => fetch(new URL(String(path), url), { ...init, headers: { ...(init?.headers as object), cookie } })
     },
   })
 
@@ -270,16 +404,49 @@ async function until(condition: () => unknown, ms = 5000) {
   }
 }
 
-test('page: a person creates a room and gets two links', async () => {
-  const { window } = await openPage(`${base}/`)
+test('page: a signed-in person creates a room, gets two links and replaces them', async () => {
+  const { window } = await openPage(`${base}/`, (await signIn('Gina')).cookie)
   const { document } = window
-  document.querySelector<HTMLInputElement>('[name=name]')!.value = 'Orders API'
-  document.querySelector<HTMLButtonElement>('button')!.click()
-  await until(() => !document.querySelector<HTMLElement>('#links')!.hidden)
+  const byId = (id: string) => document.getElementById(id)!
+  await until(() => !byId('create').hidden)
+  assert.ok(byId('sign-in').hidden)
+  assert.equal(byId('person').textContent, 'Gina')
+  document.querySelector<HTMLInputElement>('[name=name]')!.value = '<i>Orders</i>'
+  document.querySelector<HTMLButtonElement>('#create button')!.click()
+  await until(() => !byId('links').hidden && document.querySelector('#rooms li'))
   const link = (id: string) => document.querySelector<HTMLInputElement>(id)!.value
-  assert.ok(link('#participate').startsWith(`${base}/r/`))
-  assert.notEqual(link('#participate'), link('#read'))
+  const first = link('#participate')
+  assert.ok(first.startsWith(`${base}/r/`))
+  assert.notEqual(first, link('#read'))
+  assert.match(document.querySelector('#rooms li')!.textContent!, /^<i>Orders<\/i> · .*\d/)
+
+  const replace = document.querySelector<HTMLButtonElement>('#rooms button')!
+  window.Element.prototype.scrollIntoView = () => {}
+  replace.click()
+  assert.ok(!byId('confirm').hidden)
+  assert.match(byId('question').textContent!, /old links stop working/)
+  byId('keep').click()
+  assert.ok(byId('confirm').hidden)
+  assert.equal((await api(`/${tokenOf(first)}`)).status, 200)
+  replace.click()
+  assert.equal(link('#participate'), first)
+  byId('replace').click()
+  await until(() => link('#participate') !== first)
+  assert.equal((await api(`/${tokenOf(first)}`)).status, 404)
+  assert.equal((await api(`/${tokenOf(link('#participate'))}`)).status, 200)
   window.close()
+})
+
+test('page: a person who is not signed in sees the Google button, also after a cancelled or failed sign-in', async () => {
+  for (const [query, notice] of [['', /^$/], ['?sign_in=cancelled', /cancelled/], ['?sign_in=failed', /failed/]] as const) {
+    const { window } = await openPage(`${base}/${query}`)
+    const byId = (id: string) => window.document.getElementById(id)!
+    await until(() => !byId('sign-in').hidden)
+    assert.equal(byId('sign-in').querySelector('a')!.getAttribute('href'), '/auth/google')
+    assert.deepEqual(['create', 'my-rooms', 'account', 'not-configured'].map((id) => byId(id).hidden), [true, true, true, true])
+    assert.match(byId('notice').textContent!, notice)
+    window.close()
+  }
 })
 
 test('page: the participate link shows the setup steps and lets a person write', async () => {

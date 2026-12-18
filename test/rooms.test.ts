@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { Rooms } from '../src/rooms.ts'
 
+const signIn = (rooms: Rooms, name: string) => rooms.person(rooms.signIn(`google-${name}`, name))!.id
+
 const roomWithTwoAgents = (path = ':memory:') => {
   const rooms = new Rooms(path)
-  const { participateToken, readToken } = rooms.create('Orders API')
+  const { participateToken, readToken } = rooms.create(signIn(rooms, 'Ana'), 'Orders API')
   const ana = rooms.join(participateToken, 'Claude Code', 'Ana').agent_key
   const beto = rooms.join(participateToken, 'Codex', 'Beto').agent_key
   return { rooms, token: participateToken, readToken, ana, beto }
@@ -25,7 +29,7 @@ test('the read link reads but does not join, post or record', () => {
 
 test('an agent key works only in its own room', () => {
   const { rooms, ana } = roomWithTwoAgents()
-  const other = rooms.create('Other')
+  const other = rooms.create(signIn(rooms, 'Ana'), 'Other')
   assert.throws(() => rooms.post(other.participateToken, ana, 'x'), { status: 403, message: /agent key/ })
 })
 
@@ -70,4 +74,83 @@ test('messages and agreements survive a new start on the same file', () => {
   const before = rooms.read(readToken)
   rooms.close()
   assert.deepEqual(new Rooms(path).read(readToken), before)
+})
+
+test('the 11th room of a person in 24 hours is refused; another person can still create', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 })
+  const rooms = new Rooms(':memory:')
+  const ana = signIn(rooms, 'Ana')
+  for (let i = 0; i < 10; i++) rooms.create(ana, `${i}`)
+  assert.throws(() => rooms.create(ana, 'x'), { status: 429, message: /limit is 10 new rooms in 24 hours/ })
+  assert.equal(rooms.ownedBy(ana).length, 10)
+  rooms.create(signIn(rooms, 'Beto'), 'x')
+  t.mock.timers.tick(24 * 60 * 60_000)
+  rooms.create(signIn(rooms, 'Ana'), 'a day later')
+})
+
+test('a session ends after 30 days', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 })
+  const rooms = new Rooms(':memory:')
+  const session = rooms.signIn('google-Ana', 'Ana')
+  t.mock.timers.tick(30 * 24 * 60 * 60_000 - 1)
+  assert.equal(rooms.person(session)!.name, 'Ana')
+  t.mock.timers.tick(1)
+  assert.equal(rooms.person(session), undefined)
+})
+
+test('a wait that started with an old link returns nothing after the replacement', async () => {
+  const { rooms, token, ana } = roomWithTwoAgents()
+  const owner = signIn(rooms, 'Ana')
+  const waiting = rooms.wait(token, 0)
+  const { participateToken } = rooms.replaceLinks(owner, String(rooms.ownedBy(owner)[0].id))
+  rooms.post(participateToken, ana, 'only for the new links')
+  await assert.rejects(waiting, { status: 404 })
+})
+
+// The schema of the version before sign-in (commit 1869a18).
+const FIRST_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS rooms (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    external_link TEXT,
+    participate_hash TEXT NOT NULL UNIQUE,
+    read_hash TEXT NOT NULL UNIQUE
+  );
+  CREATE TABLE IF NOT EXISTS agents (
+    id INTEGER PRIMARY KEY,
+    room_id INTEGER NOT NULL REFERENCES rooms(id),
+    agent TEXT NOT NULL,
+    person TEXT NOT NULL,
+    key_hash TEXT NOT NULL,
+    UNIQUE (room_id, agent, person)
+  );
+  CREATE TABLE IF NOT EXISTS entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_id INTEGER NOT NULL REFERENCES rooms(id),
+    agent_id INTEGER NOT NULL REFERENCES agents(id),
+    kind TEXT NOT NULL,
+    title TEXT,
+    text TEXT NOT NULL,
+    time INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS entries_by_room ON entries (room_id, id);
+  CREATE INDEX IF NOT EXISTS entries_by_agent ON entries (agent_id, time);
+`
+
+test('a room from the version without owners opens with its links and belongs to nobody', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'parley-')), 'parley.db')
+  const hash = (secret: string) => createHash('sha256').update(secret).digest('hex')
+  const db = new DatabaseSync(path)
+  db.exec(FIRST_SCHEMA)
+  db.prepare('INSERT INTO rooms (name, participate_hash, read_hash) VALUES (?, ?, ?)').run('Old room', hash('write'), hash('read'))
+  db.exec(`INSERT INTO agents VALUES (1, 1, 'Codex', 'Ana', 'x'); INSERT INTO entries VALUES (1, 1, 1, 'message', NULL, 'hello', 0)`)
+  db.close()
+
+  new Rooms(path).close()
+  const rooms = new Rooms(path) // The second start finds the change already made.
+  assert.equal(rooms.read('read').messages[0].text, 'hello')
+  assert.ok(rooms.join('write', 'Codex', 'Ana').agent_key)
+  const ana = signIn(rooms, 'Ana')
+  assert.deepEqual(rooms.ownedBy(ana), [])
+  assert.throws(() => rooms.replaceLinks(ana, '1'), { status: 404 })
 })
