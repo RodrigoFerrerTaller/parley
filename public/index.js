@@ -170,6 +170,8 @@ async function start() {
     byId('not-configured').hidden = sign_in_configured
     byId('sign-in').hidden = name !== null || !sign_in_configured
     byId('account').hidden = byId('create').hidden = byId('my-rooms').hidden = name === null
+    // A signed-in person came to work with rooms, so the page does not repeat the pitch.
+    byId('pitch').hidden = byId('how').hidden = name !== null
     byId('person').textContent = name
     if (name !== null) showRooms()
     // The section loads hidden, so the browser does not jump to it by itself.

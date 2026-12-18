@@ -218,3 +218,15 @@ article h3 { margin-top: var(--space-1); }
 /* Each block of the side column keeps a distance from the block above it. */
 .agreements > div { margin-top: var(--space-4); }
 :is(.agreement, .decision, .question) summary > .tag { align-self: flex-start; }
+
+/* The home pitch: a lead under the title, the benefits, and the three steps across both columns. */
+.lead { margin: 0 0 var(--space-4); font-size: var(--size-md); color: var(--muted); }
+.home h1 { font-size: clamp(1.5rem, 4vw, 2rem); line-height: 1.2; }
+.benefits { display: grid; gap: var(--space-3); margin: 0; padding: 0; list-style: none; }
+.benefits li { padding-left: var(--space-6); position: relative; }
+.benefits li::before { content: "✓"; position: absolute; left: 0; color: var(--accent); font-weight: var(--weight-bold); }
+.home-how { grid-column: 1 / -1; }
+.home-how .steps { display: grid; gap: var(--space-5); }
+.home-how .steps > li { margin: 0; }
+.home-how .steps h3 { margin: 0; line-height: var(--space-6); }
+@media (min-width: 60rem) { .home-how .steps { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
