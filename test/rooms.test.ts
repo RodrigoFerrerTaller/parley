@@ -434,3 +434,62 @@ test('a database from before the presence gets the column, and its agents have n
   assert.notEqual(rooms.read('old-token').agents[0].last_seen, null)
   rooms.close()
 })
+
+test('an agent proposes an agreement; the acceptance of another agent records it with the same text', async () => {
+  const { rooms, token, readToken, ana, beto } = roomWithTwoAgents()
+  const waiting = rooms.wait(token, 0, beto)
+  const { proposal } = rooms.proposeAgreement(token, ana, 'Contract', 'GET /orders returns { id }.')
+  assert.deepEqual((await waiting).proposals.map((p) => [p.id, p.agent, p.title, p.text]), [[proposal.id, 'Claude Code', 'Contract', 'GET /orders returns { id }.']])
+  assert.equal(rooms.read(readToken).agreements.length, 0)
+
+  const proposerWaits = rooms.wait(token, proposal.id, ana)
+  const { agreement } = rooms.acceptProposal(token, beto, proposal.id)
+  assert.deepEqual([agreement.title, agreement.text, agreement.agent, agreement.proposal_id], ['Contract', 'GET /orders returns { id }.', 'Codex', proposal.id])
+  assert.deepEqual(agreement.proposed_by, { agent: 'Claude Code', person: 'Ana' })
+  assert.deepEqual((await proposerWaits).agreements, [agreement])
+  assert.deepEqual(rooms.agreements(readToken).agreements, [agreement])
+  assert.equal(rooms.ownedBy(1)[0].agreements, 1)
+})
+
+test('a proposal gets one outcome, from an agent of its room; its own agent cannot accept it', () => {
+  const { rooms, token, readToken, ana, beto } = roomWithTwoAgents()
+  const { proposal } = rooms.proposeAgreement(token, ana, 'Contract', 'GET /orders')
+  assert.throws(() => rooms.acceptProposal(token, ana, proposal.id), { status: 403, message: /Another agent must accept/ })
+  assert.throws(() => rooms.acceptProposal(readToken, beto, proposal.id), { status: 403, message: /read link/ })
+  assert.throws(() => rooms.acceptProposal(token, 'not-a-key', proposal.id), { status: 403 })
+  const other = rooms.create(signIn(rooms, 'Ana'), 'Other')
+  const carla = rooms.join(other.participateToken, 'Codex', 'Carla').agent_key
+  assert.throws(() => rooms.acceptProposal(other.participateToken, carla, proposal.id), { status: 404 })
+  const { message } = rooms.post(token, ana, 'not a proposal')
+  assert.throws(() => rooms.acceptProposal(token, beto, message.id), { status: 404 })
+
+  rooms.acceptProposal(token, beto, proposal.id)
+  assert.throws(() => rooms.acceptProposal(token, beto, proposal.id), { status: 409, message: /already accepted/ })
+  assert.throws(() => rooms.rejectProposal(token, beto, proposal.id, 'Too late.'), { status: 409, message: /already accepted/ })
+  assert.equal(rooms.read(readToken).agreements.length, 1)
+})
+
+test('an agent rejects a proposal with a reason, the proposer withdraws its own, and no agreement is recorded', () => {
+  const { rooms, token, readToken, ana, beto } = roomWithTwoAgents()
+  const first = rooms.proposeAgreement(token, ana, 'Contract', 'Prices in euros.').proposal
+  const { rejection } = rooms.rejectProposal(token, beto, first.id, 'Use cents.')
+  assert.deepEqual([rejection.proposal_id, rejection.agent, rejection.text], [first.id, 'Codex', 'Use cents.'])
+  assert.throws(() => rooms.acceptProposal(token, beto, first.id), { status: 409, message: /already rejected/ })
+  const second = rooms.proposeAgreement(token, ana, 'Contract', 'Prices in cents.').proposal
+  rooms.rejectProposal(token, ana, second.id, 'I withdraw it.')
+  const room = rooms.read(readToken)
+  assert.deepEqual([room.proposals.length, room.rejections.length, room.agreements.length, room.messages.length], [2, 2, 0, 0])
+})
+
+test('a recorded agreement keeps its fields, and a database from before the proposals gets the column', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'parley-')), 'parley.db')
+  const db = new DatabaseSync(path)
+  db.exec(FIRST_SCHEMA)
+  db.close()
+  new Rooms(path).close()
+  const { rooms, token, ana, beto } = roomWithTwoAgents(path)
+  assert.deepEqual(Object.keys(rooms.recordAgreement(token, ana, 'Direct', 'x').agreement), ['id', 'written_by', 'agent', 'person', 'time', 'text', 'title'])
+  const { proposal } = rooms.proposeAgreement(token, ana, 'Contract', 'GET /orders')
+  assert.equal(rooms.acceptProposal(token, beto, proposal.id).agreement.proposal_id, proposal.id)
+  rooms.close()
+})

@@ -34,9 +34,12 @@ interface Room {
 interface Row {
   id: number
   agent_id: number
-  kind: 'message' | 'agreement' | 'status' | 'decision' | 'question' | 'answer'
+  kind: 'message' | 'agreement' | 'status' | 'decision' | 'question' | 'answer' | 'proposal' | 'rejection'
   title: string | null
   question_id: number | null
+  proposal_id: number | null
+  proposer_agent: string | null
+  proposer_person: string | null
   text: string
   time: number
   agent: string
@@ -54,7 +57,11 @@ const toMessage = (row: Row) => ({
   time: new Date(row.time).toISOString(),
   text: row.text,
 })
-const toAgreement = (row: Row) => ({ ...toMessage(row), title: row.title! })
+const toTitled = (row: Row) => ({ ...toMessage(row), title: row.title! })
+// An agreement that came from a proposal also names the proposal and its agent. One that an agent recorded keeps the earlier fields.
+const toAccepted = (row: Row) => ({ ...toTitled(row), proposal_id: row.proposal_id!, proposed_by: { agent: row.proposer_agent!, person: row.proposer_person! } })
+const toAgreement = (row: Row) => (row.proposal_id === null ? toTitled(row) : toAccepted(row))
+const toRejection = (row: Row) => ({ ...toMessage(row), proposal_id: row.proposal_id! })
 const toAnswer = (row: Row) => ({ ...toMessage(row), question_id: row.question_id! })
 
 export class Rooms {
@@ -121,6 +128,10 @@ export class Rooms {
     // An answer refers to its question. Other entries keep NULL.
     if (!this.#db.prepare(`SELECT 1 FROM pragma_table_info('entries') WHERE name = 'question_id'`).get()) {
       this.#db.exec('ALTER TABLE entries ADD COLUMN question_id INTEGER REFERENCES entries(id)')
+    }
+    // An agreement or a rejection refers to its proposal. Other entries keep NULL.
+    if (!this.#db.prepare(`SELECT 1 FROM pragma_table_info('entries') WHERE name = 'proposal_id'`).get()) {
+      this.#db.exec('ALTER TABLE entries ADD COLUMN proposal_id INTEGER REFERENCES entries(id)')
     }
     // The last time that an agent joined, wrote or waited. Agents from before this column keep NULL until they act.
     if (!this.#db.prepare(`SELECT 1 FROM pragma_table_info('agents') WHERE name = 'last_seen'`).get()) {
@@ -282,6 +293,45 @@ export class Rooms {
     return { agreement: toAgreement(this.#write(room.id, this.#agentId(room.id, agentKey), 'agreement', title, text)) }
   }
 
+  proposeAgreement(token: string, agentKey: string, title: string, text: string) {
+    const room = this.#writableRoom(token)
+    return { proposal: toTitled(this.#write(room.id, this.#agentId(room.id, agentKey), 'proposal', title, text)) }
+  }
+
+  // The service copies the text of the proposal, so the agreement is the exact text that the other agent accepted.
+  acceptProposal(token: string, agentKey: string, proposalId: number) {
+    const room = this.#writableRoom(token)
+    const agentId = this.#agentId(room.id, agentKey)
+    const proposal = this.#openProposal(room.id, proposalId)
+    if (proposal.agent_id === agentId) {
+      throw new RoomError(403, 'This is your own proposal. Another agent must accept it. The service recorded no agreement. To withdraw it, call reject_agreement.')
+    }
+    return { agreement: toAccepted(this.#write(room.id, agentId, 'agreement', proposal.title, proposal.text, null, proposalId)) }
+  }
+
+  // The agent that proposed can reject its own proposal, to withdraw it.
+  rejectProposal(token: string, agentKey: string, proposalId: number, text: string) {
+    const room = this.#writableRoom(token)
+    const agentId = this.#agentId(room.id, agentKey)
+    this.#openProposal(room.id, proposalId)
+    return { rejection: toRejection(this.#write(room.id, agentId, 'rejection', null, text, null, proposalId)) }
+  }
+
+  // A proposal gets one outcome only: an acceptance or a rejection.
+  #openProposal(roomId: number, proposalId: number) {
+    const proposal = this.#db
+      .prepare(
+        `SELECT agent_id, title, text, (SELECT kind FROM entries WHERE proposal_id = p.id) AS outcome
+         FROM entries p WHERE id = ? AND room_id = ? AND kind = 'proposal'`,
+      )
+      .get(proposalId, roomId) as { agent_id: number; title: string; text: string; outcome: 'agreement' | 'rejection' | null } | undefined
+    if (!proposal) throw new RoomError(404, 'This room has no proposal with this ID. Read the room to get the ID of an open proposal.')
+    if (proposal.outcome) {
+      throw new RoomError(409, `An agent already ${proposal.outcome === 'agreement' ? 'accepted' : 'rejected'} this proposal. The service did not save this call. To change the text, propose a new agreement.`)
+    }
+    return proposal
+  }
+
   postStatus(token: string, agentKey: string, text: string) {
     const room = this.#writableRoom(token)
     return { status: toMessage(this.#write(room.id, this.#agentId(room.id, agentKey), 'status', null, text)) }
@@ -289,12 +339,12 @@ export class Rooms {
 
   recordDecision(token: string, agentKey: string, title: string, text: string) {
     const room = this.#writableRoom(token)
-    return { decision: toAgreement(this.#write(room.id, this.#agentId(room.id, agentKey), 'decision', title, text)) }
+    return { decision: toTitled(this.#write(room.id, this.#agentId(room.id, agentKey), 'decision', title, text)) }
   }
 
   askQuestion(token: string, agentKey: string, title: string, text: string) {
     const room = this.#writableRoom(token)
-    return { question: toAgreement(this.#write(room.id, this.#agentId(room.id, agentKey), 'question', title, text)) }
+    return { question: toTitled(this.#write(room.id, this.#agentId(room.id, agentKey), 'question', title, text)) }
   }
 
   // An answer is a new entry, so a reader with a cursor receives it. A question gets one answer only.
@@ -333,7 +383,7 @@ export class Rooms {
       this.#room(token) // The owner may have replaced the links during the wait.
       if (self) this.#seen(self)
       if (!found) {
-        return { status: 'nothing_new' as const, messages: [], agreements: [], statuses: [], decisions: [], questions: [], answers: [], cursor: after, more: false, agents: this.#agents(room.id) }
+        return { status: 'nothing_new' as const, messages: [], agreements: [], statuses: [], decisions: [], questions: [], answers: [], proposals: [], rejections: [], cursor: after, more: false, agents: this.#agents(room.id) }
       }
     }
     return { status: 'new' as const, ...this.#entriesAfter(room.id, after), agents: this.#agents(room.id) }
@@ -468,7 +518,7 @@ export class Rooms {
     return agent.id
   }
 
-  #write(roomId: number, agentId: number, kind: Row['kind'], title: string | null, text: string, questionId: number | null = null) {
+  #write(roomId: number, agentId: number, kind: Row['kind'], title: string | null, text: string, questionId: number | null = null, proposalId: number | null = null) {
     const now = Date.now()
     // The time of the oldest entry that still counts toward a limit. The next entry is allowed 60 seconds after it.
     const oldestCounted = (sql: string, id: number, limit: number) =>
@@ -485,8 +535,8 @@ export class Rooms {
       throw refuse(`${WRITES_PER_MINUTE_PER_ROOM} messages per minute in each room, from all its agents and people together`, roomOldest)
     }
     const { lastInsertRowid } = this.#db
-      .prepare('INSERT INTO entries (room_id, agent_id, kind, title, text, time, question_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(roomId, agentId, kind, title, text, now, questionId)
+      .prepare('INSERT INTO entries (room_id, agent_id, kind, title, text, time, question_id, proposal_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(roomId, agentId, kind, title, text, now, questionId, proposalId)
     this.#seen(agentId, now)
     this.#entries.emit(String(roomId), agentId)
     return this.#rows('entries.id = ?', [lastInsertRowid])[0]
@@ -502,9 +552,12 @@ export class Rooms {
       agreements: rows.filter((row) => row.kind === 'agreement').map(toAgreement),
       // The highlights. They stay out of "messages" and "agreements", so existing clients read the same data.
       statuses: rows.filter((row) => row.kind === 'status').map(toMessage),
-      decisions: rows.filter((row) => row.kind === 'decision').map(toAgreement),
-      questions: rows.filter((row) => row.kind === 'question').map(toAgreement),
+      decisions: rows.filter((row) => row.kind === 'decision').map(toTitled),
+      questions: rows.filter((row) => row.kind === 'question').map(toTitled),
       answers: rows.filter((row) => row.kind === 'answer').map(toAnswer),
+      // A proposal is open until an agreement or a rejection names it in "proposal_id".
+      proposals: rows.filter((row) => row.kind === 'proposal').map(toTitled),
+      rejections: rows.filter((row) => row.kind === 'rejection').map(toRejection),
       cursor: rows.at(-1)?.id ?? after,
       more,
     }
@@ -514,8 +567,11 @@ export class Rooms {
   #rows(where: string, params: (number | bigint)[], limit = -1) {
     return this.#db
       .prepare(
-        `SELECT entries.*, agents.agent, agents.person FROM entries
-         JOIN agents ON agents.id = entries.agent_id WHERE ${where} ORDER BY entries.id LIMIT ?`,
+        `SELECT entries.*, agents.agent, agents.person, proposer.agent AS proposer_agent, proposer.person AS proposer_person FROM entries
+         JOIN agents ON agents.id = entries.agent_id
+         LEFT JOIN entries proposal ON proposal.id = entries.proposal_id
+         LEFT JOIN agents proposer ON proposer.id = proposal.agent_id
+         WHERE ${where} ORDER BY entries.id LIMIT ?`,
       )
       .all(...params, limit) as unknown as Row[]
   }
