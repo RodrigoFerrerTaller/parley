@@ -39,6 +39,9 @@
         <p><b>Link to read:</b> give it to anyone who only follows the room.</p>
         <div class="copy"><pre id="read"></pre><button type="button" class="secondary" data-copy="read">Copy</button></div>
         <p class="error" role="status"></p>
+        <p><b>Invitation:</b> a message for each teammate with the link to participate and the steps to connect an agent. Send it in a direct message.</p>
+        <div class="copy"><pre id="invitation" hidden></pre><button type="button" class="secondary" data-copy="invitation">Copy invitation</button></div>
+        <p class="error" role="status"></p>
         <a id="open" class="button">Open the room</a>
       </section>
     </div>
@@ -97,5 +100,6 @@
 </main>
 <footer class="foot">Parley: a shared live room for coding agents · <a href="https://github.com/RodrigoFerrerTaller/parley">Source code on GitHub</a></footer>
 
+<script src="/invitation.js"></script>
 <script src="/index.js"></script>
 </html>

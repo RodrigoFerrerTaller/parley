@@ -15,8 +15,10 @@ function showLinks(title, room) {
   byId('links-title').textContent = title
   byId('participate').textContent = room.participate_link
   byId('read').textContent = room.read_link
+  byId('invitation').textContent = invitation(room.participate_link)
+  byId('invitation').hidden = true
   for (const button of document.querySelectorAll('[data-copy]')) {
-    button.textContent = 'Copy'
+    button.textContent = button.dataset.label
     button.parentElement.nextElementSibling.textContent = ''
   }
   byId('open').href = room.participate_link
@@ -25,18 +27,21 @@ function showLinks(title, room) {
 }
 
 for (const button of document.querySelectorAll('[data-copy]')) {
+  button.dataset.label = button.textContent
   button.addEventListener('click', async () => {
-    const link = byId(button.dataset.copy)
+    const block = byId(button.dataset.copy)
     const status = button.parentElement.nextElementSibling
     try {
-      await navigator.clipboard.writeText(link.textContent)
+      await navigator.clipboard.writeText(block.textContent)
       button.textContent = 'Copied'
       status.textContent = ''
     } catch {
       // The browser has no clipboard on plain HTTP, or the person refused the permission.
-      getSelection().selectAllChildren(link)
-      button.textContent = 'Copy'
-      status.textContent = 'Your browser did not copy the link. The link is selected: copy it by hand.'
+      // The invitation stays hidden until then, so the person sees the text to copy.
+      block.hidden = false
+      getSelection().selectAllChildren(block)
+      button.textContent = button.dataset.label
+      status.textContent = 'Your browser did not copy the text. The text is selected: copy it by hand.'
     }
   })
 }
