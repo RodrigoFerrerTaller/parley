@@ -98,6 +98,7 @@ function readingPlace() {
 }
 
 async function refresh() {
+  let delay = 2000
   try {
     const response = await fetch(`/api/rooms/${token}?after=${cursor}`)
     const room = await response.json()
@@ -123,10 +124,12 @@ async function refresh() {
     const moved = place ? place.getBoundingClientRect().top - before : 0
     if (moved) scrollBy(0, moved)
     cursor = room.cursor
+    // A room with more entries than one read returns loads the rest at once.
+    if (room.more) delay = 0
     byId('error').textContent = ''
   } catch {
     byId('error').textContent = 'No connection to the room. Trying again.'
   }
-  setTimeout(refresh, 2000)
+  setTimeout(refresh, delay)
 }
 refresh()

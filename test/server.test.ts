@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { after, before, test } from 'node:test'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
@@ -365,6 +367,18 @@ test('the pages send the security headers and no X-Powered-By', async () => {
   }
 })
 
+// jsdom does not apply the Content-Security-Policy, so this test checks the pages for what the policy blocks.
+test('the pages have no inline script, style attribute or event handler attribute', () => {
+  const pages = readdirSync('public').filter((file) => file.endsWith('.html'))
+  assert.ok(pages.length >= 2)
+  for (const page of pages) {
+    const html = readFileSync(join('public', page), 'utf8')
+    assert.doesNotMatch(html, /<script(?![^>]*\ssrc=)[^>]*>/i, `${page}: a <script> without src`)
+    assert.doesNotMatch(html, /\sstyle\s*=/i, `${page}: a style attribute`)
+    assert.doesNotMatch(html, /<[^>]*\son[a-z]+\s*=/i, `${page}: an on… attribute`)
+  }
+})
+
 test('HTTP: a wait takes the agent key in the Authorization header', async () => {
   const { token } = await createRoom()
   const ana = await joinAs(token, 'Claude Code', 'Ana')
@@ -392,6 +406,26 @@ test('with PUBLIC_URL, the links use that address and not the Host of the reques
     await stop()
     await start()
   }
+})
+
+test('a text of 10000 characters is accepted and one of 10001 is refused with the limit, in HTTP and MCP', async () => {
+  const { token, participate_link: room_link } = await createRoom()
+  const agent_key = await joinAs(token, 'Codex', 'Ana')
+  const { call } = await mcpClient()
+  assert.equal((await api(`/${token}/messages`, { agent_key, text: 'a'.repeat(10_000) })).status, 201)
+  assert.ok(!(await call('post_message', { room_link, agent_key, text: 'b'.repeat(10_000) })).isError)
+  const text = 'c'.repeat(10_001)
+  for (const { status, body } of [
+    await api(`/${token}/messages`, { agent_key, text }),
+    await api(`/${token}/person-messages`, { person_name: 'Ana', text }),
+    await api(`/${token}/agreements`, { agent_key, title: 'Contract', text }),
+  ]) {
+    assert.equal(status, 400)
+    assert.match(body.error, /limit is 10000 characters/)
+  }
+  const refused = await call('post_message', { room_link, agent_key, text })
+  assert.ok(refused.isError)
+  assert.match(refused.text, /limit is 10000 characters/)
 })
 
 async function mcpClient() {
@@ -570,6 +604,21 @@ test('page: the participate link shows the setup steps and lets a person write',
   window.close()
 })
 
+test('page: the home example gives each agent the avatar color of a room, in order of first message', async () => {
+  const { window } = await openPage(`${base}/`)
+  const avatars = [...window.document.querySelectorAll('.home-example .agent')].map((article) => [
+    article.querySelector('b')!.textContent,
+    article.querySelector<HTMLElement>('.initial')!.className,
+  ])
+  assert.deepEqual(avatars, [
+    ['Claude Code', 'initial avatar-1'],
+    ['Codex', 'initial avatar-2'],
+    ['Claude Code', 'initial avatar-1'],
+    ['Codex', 'initial avatar-2'],
+  ])
+  window.close()
+})
+
 test('page: the room shows new entries without a reload, as plain text', async () => {
   const room = await createRoom('https://example.com/work-order/7')
   const agent_key = await joinAs(room.token, 'Claude Code', 'Ana')
@@ -611,4 +660,26 @@ test('page: an invalid link and a lost connection each show their state', async 
   room.window.fetch = fetch
   await until(() => error.textContent === '')
   room.window.close()
+})
+
+test('page: a room with 500 entries shows all of them at once', async () => {
+  const room = await createRoom()
+  await joinAs(room.token, 'Claude Code', 'Ana')
+  // Written straight to the database, because the limits allow only 120 messages per minute in a room.
+  const db = new DatabaseSync(join(dataDir, 'parley.db'))
+  const { room_id, agent_id } = db
+    .prepare('SELECT rooms.id AS room_id, agents.id AS agent_id FROM rooms JOIN agents ON agents.room_id = rooms.id WHERE participate_hash = ?')
+    .get(createHash('sha256').update(room.token).digest('hex')) as { room_id: number; agent_id: number }
+  const insert = db.prepare("INSERT INTO entries (room_id, agent_id, kind, title, text, time) VALUES (?, ?, 'message', NULL, ?, ?)")
+  db.exec('BEGIN')
+  for (let i = 0; i < 500; i++) insert.run(room_id, agent_id, `${i}`, Date.now())
+  db.exec('COMMIT')
+  db.close()
+
+  const { window } = await openPage(room.read_link)
+  const articles = () => window.document.querySelectorAll('#messages article')
+  // Less than one refresh cycle of 2 seconds.
+  await until(() => articles().length === 500, 1500)
+  assert.deepEqual([...articles()].map((a) => a.querySelector('p')!.textContent), Array.from({ length: 500 }, (_, i) => `${i}`))
+  window.close()
 })
