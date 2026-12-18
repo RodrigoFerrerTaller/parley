@@ -21,7 +21,8 @@
    - .empty: the dashed placeholder of an empty list.
    - .copy: a <pre> with a full link or command in monospace, and a Copy button beside it:
      <div class="copy"><pre id="…"></pre><button type="button" class="secondary">Copy</button></div>
-     The text wraps instead of being cut. On a narrow screen the button goes below the text. */
+     The text wraps instead of being cut. On a narrow screen the button goes below the text.
+   - .home: the home page. On a laptop, the forms are on the left and the example is on the right. */
 :root {
   color-scheme: light dark;
   --page: light-dark(#f4f4f5, #0b0b0d);
@@ -97,6 +98,8 @@ main { padding: var(--space-6) var(--space-4) var(--space-16); }
 .rooms { margin: 0; padding: 0; list-style: none; }
 .rooms li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); padding: var(--space-3) 0; border-top: 1px solid var(--line); }
 .rooms button { flex: none; }
+.rooms small { display: block; color: var(--muted); font-size: var(--size-sm); }
+#links .copy { margin-bottom: var(--space-4); }
 #confirm { margin-top: var(--space-4); }
 #confirm button { padding: var(--space-2) var(--space-4); }
 
@@ -104,7 +107,7 @@ main { padding: var(--space-6) var(--space-4) var(--space-16); }
 label { display: block; margin: 0 0 var(--space-4); color: var(--title); font-weight: var(--weight-medium); }
 input, textarea { display: block; width: 100%; margin-top: var(--space-2); padding: var(--space-2) var(--space-3); color: var(--text); background: var(--field); font: inherit; font-weight: var(--weight-regular); border: 1px solid var(--line); border-radius: 6px; }
 textarea { resize: vertical; }
-input[readonly], pre { font-family: var(--mono); font-size: var(--size-sm); }
+pre { font-family: var(--mono); font-size: var(--size-sm); }
 ::placeholder { color: var(--muted); opacity: 1; }
 button, .button { display: inline-block; padding: var(--space-2) var(--space-4); color: #fff; background: var(--button); font: inherit; font-weight: var(--weight-medium); text-decoration: none; border: 0; border-radius: 6px; cursor: pointer; }
 button:hover, .button:hover { background: var(--button-hover); }
@@ -143,6 +146,15 @@ article h3 { margin-top: var(--space-1); }
 .tag { padding: 0 var(--space-2); color: #fff; background: var(--button); font-size: var(--size-xs); font-weight: var(--weight-medium); border-radius: 999px; }
 .agreement { border-color: var(--accent); }
 
+/* Home page: on a phone, the example comes after the forms. */
+.home { display: grid; gap: var(--space-10); max-width: 36rem; margin: 0 auto; }
+.home-start { display: grid; gap: var(--space-6); align-content: start; min-width: 0; }
+.home-example { min-width: 0; }
+.home-example > .label:first-child { margin-top: 0; }
+@media (min-width: 60rem) {
+  .home { max-width: var(--width); grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+}
+
 /* Room page: on a phone, the agreements come first. On a laptop, they stay on the right. */
 .room-title { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); align-items: baseline; justify-content: space-between; }
 .agreements { margin-bottom: var(--space-6); padding: var(--space-4); background: var(--panel); border: 1px solid var(--accent); border-radius: 10px; }
@@ -155,4 +167,4 @@ article h3 { margin-top: var(--space-1); }
   .agreements { position: sticky; top: calc(var(--bar) + var(--space-6)); grid-area: 1 / 2; max-height: calc(100vh - var(--bar) - 2 * var(--space-6)); margin: 0; overflow-y: auto; }
 }
 /* Phone exception: iOS zooms in on a field with text under 16px, so fields keep 16px there. */
-@media (max-width: 60rem) { input, input[readonly], textarea { font-size: 16px; } }
+@media (max-width: 60rem) { input, textarea { font-size: 16px; } }

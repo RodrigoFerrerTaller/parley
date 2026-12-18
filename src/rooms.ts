@@ -152,9 +152,19 @@ export class Rooms {
 
   ownedBy(ownerId: number) {
     const rows = this.#db
-      .prepare('SELECT id, name, created FROM rooms WHERE owner_id = ? ORDER BY id DESC')
-      .all(ownerId) as { id: number; name: string; created: number }[]
-    return rows.map((row) => ({ ...row, created: new Date(row.created).toISOString() }))
+      .prepare(
+        `SELECT id, name, created,
+           (SELECT count(*) FROM entries WHERE room_id = rooms.id AND kind = 'message') AS messages,
+           (SELECT count(*) FROM entries WHERE room_id = rooms.id AND kind = 'agreement') AS agreements,
+           (SELECT max(time) FROM entries WHERE room_id = rooms.id) AS last_activity
+         FROM rooms WHERE owner_id = ? ORDER BY id DESC`,
+      )
+      .all(ownerId) as { id: number; name: string; created: number; messages: number; agreements: number; last_activity: number | null }[]
+    return rows.map((row) => ({
+      ...row,
+      created: new Date(row.created).toISOString(),
+      last_activity: row.last_activity === null ? null : new Date(row.last_activity).toISOString(),
+    }))
   }
 
   replaceLinks(ownerId: number, roomId: string) {

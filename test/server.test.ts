@@ -139,7 +139,7 @@ test('an owner replaces the links; the old ones look like an unknown room in HTT
   await api(`/${old.token}/agreements`, { agent_key, title: 'Contract', text: 'GET /orders' })
   const before = (await api(`/${old.token}`)).body
   const [room] = await myRooms(cookie)
-  assert.deepEqual(Object.keys(room), ['id', 'name', 'created'])
+  assert.deepEqual(Object.keys(room), ['id', 'name', 'created', 'messages', 'agreements', 'last_activity'])
   assert.ok(Math.abs(Date.parse(room.created) - Date.now()) < 5000)
 
   const other = (await signIn('Eva')).cookie
@@ -162,6 +162,19 @@ test('an owner replaces the links; the old ones look like an unknown room in HTT
     assert.ok(result.isError)
     assert.equal(result.text, unknown.text)
   }
+})
+
+test('My rooms counts the messages and agreements of each room and gives its last activity', async () => {
+  const { cookie } = await signIn('Hugo')
+  const busy = await createRoom(undefined, cookie)
+  await createRoom(undefined, cookie)
+  const agent_key = await joinAs(busy.token, 'Codex', 'Hugo')
+  await api(`/${busy.token}/messages`, { agent_key, text: 'one' })
+  await api(`/${busy.token}/person-messages`, { person_name: 'Hugo', text: 'two' })
+  const { agreement } = (await api(`/${busy.token}/agreements`, { agent_key, title: 'Contract', text: 'GET /orders' })).body
+  const [empty, room] = await myRooms(cookie)
+  assert.deepEqual([room.messages, room.agreements, room.last_activity], [2, 1, agreement.time])
+  assert.deepEqual([empty.messages, empty.agreements, empty.last_activity], [0, 0, null])
 })
 
 test('a session survives a restart and ends with the sign-out', async () => {
@@ -414,11 +427,18 @@ test('page: a signed-in person creates a room, gets two links and replaces them'
   document.querySelector<HTMLInputElement>('[name=name]')!.value = '<i>Orders</i>'
   document.querySelector<HTMLButtonElement>('#create button')!.click()
   await until(() => !byId('links').hidden && document.querySelector('#rooms li'))
-  const link = (id: string) => document.querySelector<HTMLInputElement>(id)!.value
+  const link = (id: string) => document.querySelector(id)!.textContent!
   const first = link('#participate')
   assert.ok(first.startsWith(`${base}/r/`))
   assert.notEqual(first, link('#read'))
-  assert.match(document.querySelector('#rooms li')!.textContent!, /^<i>Orders<\/i> · .*\d/)
+  assert.match(document.querySelector('#rooms li')!.textContent!, /^<i>Orders<\/i> · .*\d.*No activity yet/)
+
+  // jsdom has no clipboard, so the Copy button selects the link and asks the person to copy it.
+  const copy = document.querySelector<HTMLButtonElement>('[data-copy=read]')!
+  copy.click()
+  await until(() => copy.parentElement!.nextElementSibling!.textContent)
+  assert.match(copy.parentElement!.nextElementSibling!.textContent!, /copy it by hand/)
+  assert.equal(window.getSelection()!.toString(), link('#read'))
 
   const replace = document.querySelector<HTMLButtonElement>('#rooms button')!
   window.Element.prototype.scrollIntoView = () => {}
@@ -432,6 +452,7 @@ test('page: a signed-in person creates a room, gets two links and replaces them'
   assert.equal(link('#participate'), first)
   byId('replace').click()
   await until(() => link('#participate') !== first)
+  assert.equal(byId('links-title').textContent, 'New links of "<i>Orders</i>"')
   assert.equal((await api(`/${tokenOf(first)}`)).status, 404)
   assert.equal((await api(`/${tokenOf(link('#participate'))}`)).status, 200)
   window.close()

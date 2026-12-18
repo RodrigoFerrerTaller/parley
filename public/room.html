@@ -126,7 +126,7 @@ Keep waiting for messages and answer them until we reach an agreement or I stop 
     if (entries.length) section.querySelector(':scope > p')?.remove()
     for (const entry of entries) {
       const article = document.createElement('article')
-      const time = new Date(entry.time).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })
+      const time = new Date(entry.time).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })
       const header = document.createElement('header')
       article.className = entry.title ? 'agreement' : entry.written_by
       if (entry.written_by === 'person') {
