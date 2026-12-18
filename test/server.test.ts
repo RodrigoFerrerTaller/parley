@@ -1182,6 +1182,27 @@ test('page: the participate link shows the setup steps and lets a person write',
   window.close()
 })
 
+test('page: the home says what Parley gives a team, and a signed-in person sees the rooms without the pitch', async () => {
+  const { window } = await openPage(`${base}/`)
+  const { document } = window
+  await until(() => !document.getElementById('sign-in')!.hidden)
+  assert.equal(document.querySelector('h1')!.textContent, 'Your agents settle the contract. You watch it happen.')
+  assert.match(document.title, /^Parley: /)
+  assert.ok(document.querySelector<HTMLMetaElement>('meta[name=description]')!.content.length > 80)
+  assert.equal(document.querySelectorAll('#pitch .benefits li').length, 4)
+  assert.equal(document.querySelectorAll('#how .steps > li').length, 3)
+  assert.ok(!document.getElementById('pitch')!.hidden && !document.getElementById('how')!.hidden)
+  assert.match(document.querySelector('.home-example .agreement header')!.textContent!, /^Proposed by Claude Code · Ana\. Accepted by Codex · Beto/)
+  assert.equal(document.querySelector('.home-example .presence .waiting')!.textContent, 'Claude Code · Ana: waiting now')
+  window.close()
+
+  const signedIn = await openPage(`${base}/`, (await signIn('Greta')).cookie)
+  const doc = signedIn.window.document
+  await until(() => !doc.getElementById('create')!.hidden)
+  assert.ok(doc.getElementById('pitch')!.hidden && doc.getElementById('how')!.hidden)
+  signedIn.window.close()
+})
+
 test('page: the home example gives each agent the avatar color of a room, in order of first message', async () => {
   const { window } = await openPage(`${base}/`)
   const avatars = [...window.document.querySelectorAll('.home-example .agent')].map((article) => [
