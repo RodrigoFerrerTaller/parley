@@ -8,6 +8,8 @@ const MESSAGES_PER_MINUTE = 20
 const WRITES_PER_MINUTE_PER_ROOM = 120
 const WRITERS_PER_ROOM = 50
 const ENTRIES_PER_READ = 200
+const WAITS_PER_ROOM = 200
+const OPEN_WAITS = 5000
 const ROOMS_PER_DAY = 10
 const DAY_MS = 24 * 60 * 60_000
 export const SESSION_MS = 30 * DAY_MS
@@ -70,8 +72,12 @@ export class Rooms {
   #entries = new EventEmitter().setMaxListeners(0)
   // The number of open waits of each agent. It lives in memory: a restart ends every wait.
   #waits = new Map<number, number>()
+  // Every open wait holds a connection and a timer, so their number has a limit in each room and in the service.
+  #openWaits = 0
+  #maxOpenWaits: number
 
-  constructor(path: string) {
+  constructor(path: string, { openWaits = OPEN_WAITS } = {}) {
+    this.#maxOpenWaits = openWaits
     this.#db = new DatabaseSync(path)
     this.#db.exec(`
       CREATE TABLE IF NOT EXISTS rooms (
@@ -278,7 +284,13 @@ export class Rooms {
       throw new RoomError(400, 'Send "after" with "wait_for_reply": the cursor from your last read or wait. The service did not save this message.')
     }
     const { message } = this.post(token, agentKey, text)
-    return { message, ...(await this.wait(token, after, agentKey, signal)) }
+    try {
+      return { message, ...(await this.wait(token, after, agentKey, signal)) }
+    } catch (error) {
+      // The message is saved. When the limit of open waits refuses the wait, the agent gets "nothing_new" and waits later.
+      if (!(error instanceof RoomError && error.status === 429)) throw error
+      return { message, ...this.#nothingNew(this.#room(token).id, after) }
+    }
   }
 
   // A person needs no key: the participate link is enough.
@@ -382,18 +394,28 @@ export class Rooms {
       const found = await this.#nextEntry(room.id, self, signal)
       this.#room(token) // The owner may have replaced the links during the wait.
       if (self) this.#seen(self)
-      if (!found) {
-        return { status: 'nothing_new' as const, messages: [], agreements: [], statuses: [], decisions: [], questions: [], answers: [], proposals: [], rejections: [], cursor: after, more: false, agents: this.#agents(room.id) }
-      }
+      if (!found) return this.#nothingNew(room.id, after)
     }
     return { status: 'new' as const, ...this.#entriesAfter(room.id, after), agents: this.#agents(room.id) }
   }
 
+  #nothingNew(roomId: number, after: number) {
+    return { status: 'nothing_new' as const, messages: [], agreements: [], statuses: [], decisions: [], questions: [], answers: [], proposals: [], rejections: [], cursor: after, more: false, agents: this.#agents(roomId) }
+  }
+
   #nextEntry(roomId: number, self: number, signal?: AbortSignal) {
+    const event = String(roomId)
+    if (this.#entries.listenerCount(event) >= WAITS_PER_ROOM) {
+      throw new RoomError(429, `The limit is ${WAITS_PER_ROOM} open waits in each room. The service did not start this wait. Read the room now, and wait again in ${WAIT_MS / 1000} seconds.`)
+    }
+    if (this.#openWaits >= this.#maxOpenWaits) {
+      throw new RoomError(429, `The service has too many open waits. It did not start this wait. Read the room now, and wait again in ${WAIT_MS / 1000} seconds.`)
+    }
     return new Promise<boolean>((resolve) => {
       if (signal?.aborted) return resolve(false)
-      const event = String(roomId)
+      this.#openWaits++
       const finish = (found: boolean) => {
+        this.#openWaits--
         clearTimeout(timer)
         this.#entries.off(event, onEntry)
         signal?.removeEventListener('abort', onAbort)

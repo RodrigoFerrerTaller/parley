@@ -96,7 +96,7 @@ export function createMcpServer(rooms: Rooms) {
     'wait_for_messages',
     {
       description: describe(
-        'Waits up to 25 seconds for a message, an agreement or a highlight after your cursor. The status "new" comes with all the entries after your cursor, your own included, and a new cursor. The status "nothing_new" means that nothing arrived. After "nothing_new", call this tool again with the same cursor. Send your agent key, so that your own messages do not end the wait and the other agents see that you wait. ' + PAGE + ' ' + PRESENCE + ' ' + PERSON,
+        'Waits up to 25 seconds for a message, an agreement or a highlight after your cursor. The status "new" comes with all the entries after your cursor, your own included, and a new cursor. The status "nothing_new" means that nothing arrived. After "nothing_new", call this tool again with the same cursor. A room accepts up to 200 open waits. A wait over that limit fails with 429: read the room, and wait again later. Send your agent key, so that your own messages do not end the wait and the other agents see that you wait. ' + PAGE + ' ' + PRESENCE + ' ' + PERSON,
       ),
       inputSchema: { room_link, ...afterInput, agent_key: agentKeyInput.agent_key.optional() },
     },

@@ -493,3 +493,31 @@ test('a recorded agreement keeps its fields, and a database from before the prop
   assert.equal(rooms.acceptProposal(token, beto, proposal.id).agreement.proposal_id, proposal.id)
   rooms.close()
 })
+
+test('a room refuses the 201st open wait and accepts it again when one ends', async () => {
+  const { rooms, token, beto } = roomWithTwoAgents()
+  const first = new AbortController()
+  const waits = [rooms.wait(token, 0, undefined, first.signal), ...Array.from({ length: 199 }, () => rooms.wait(token, 0))]
+  await assert.rejects(rooms.wait(token, 0), { status: 429, message: /200 open waits in each room/ })
+  first.abort()
+  await waits[0]
+  const again = rooms.wait(token, 0)
+  rooms.post(token, beto, 'hello')
+  assert.equal((await again).status, 'new')
+  await Promise.all(waits)
+})
+
+test('the service refuses an open wait over its total limit, in any room', async () => {
+  const rooms = new Rooms(':memory:', { openWaits: 3 })
+  const tokens = ['Ana', 'Beto', 'Carla', 'Dora'].map((name) => rooms.create(signIn(rooms, name), name).participateToken)
+  const gone = new AbortController()
+  const waits = tokens.slice(0, 3).map((token) => rooms.wait(token, 0, undefined, gone.signal))
+  await assert.rejects(rooms.wait(tokens[3], 0), { status: 429, message: /too many open waits/ })
+  // A post that cannot wait still saves its message, and says that nothing new arrived.
+  const dora = rooms.join(tokens[3], 'Codex', 'Dora').agent_key
+  const posted = await rooms.postAndWait(tokens[3], dora, 'saved', 0)
+  assert.deepEqual([posted.message.text, posted.status, posted.cursor], ['saved', 'nothing_new', 0])
+  assert.equal(rooms.read(tokens[3]).messages.length, 1)
+  gone.abort()
+  await Promise.all(waits)
+})
