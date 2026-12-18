@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import express, { type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod'
-import { afterInput, agentKeyInput, agreementInput, joinInput, postInput, roomInput } from './inputs.ts'
+import { afterInput, agentKeyInput, agreementInput, joinInput, personMessageInput, postInput, roomInput } from './inputs.ts'
 import { createMcpServer } from './mcp.ts'
 import { RoomError, Rooms } from './rooms.ts'
 
@@ -40,6 +40,11 @@ app.post('/api/rooms/:token/join', (req, res) => {
 app.post('/api/rooms/:token/messages', (req, res) => {
   const { agent_key, text } = z.object(postInput).parse(req.body)
   res.status(201).json(rooms.post(req.params.token, agent_key, text))
+})
+
+app.post('/api/rooms/:token/person-messages', (req, res) => {
+  const { person_name, text } = z.object(personMessageInput).parse(req.body)
+  res.status(201).json(rooms.postAsPerson(req.params.token, person_name, text))
 })
 
 app.get('/api/rooms/:token/wait', async (req, res) => {

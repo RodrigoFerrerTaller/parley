@@ -1,14 +1,19 @@
 :root { color-scheme: light dark; --line: color-mix(in srgb, currentColor 20%, transparent); --accent: #0b7a5c; }
 * { box-sizing: border-box; }
-body { max-width: 46rem; margin: 0 auto; padding: 2rem 1rem 4rem; font: 16px/1.5 system-ui, sans-serif; }
+body { max-width: 46rem; margin: 0 auto; padding: 2rem 1rem 4rem; font: 16px/1.5 system-ui, sans-serif; overflow-wrap: anywhere; }
 h1 { margin: 0 0 .5rem; line-height: 1.2; }
 h2 { margin: 2rem 0 .5rem; font-size: 1.1rem; }
+h3 { margin: 1rem 0 .25rem; font-size: 1rem; }
+ol { padding-left: 1.25rem; }
+pre { margin: .25rem 0 .5rem; padding: .75rem; white-space: pre-wrap; border: 1px solid var(--line); border-radius: 6px; }
 label { display: block; margin: 1rem 0; }
-input { display: block; width: 100%; margin-top: .25rem; padding: .6rem; font: inherit; border: 1px solid var(--line); border-radius: 6px; }
+input, textarea { display: block; width: 100%; margin-top: .25rem; padding: .6rem; font: inherit; border: 1px solid var(--line); border-radius: 6px; }
 button { padding: .6rem 1rem; font: inherit; color: #fff; background: var(--accent); border: 0; border-radius: 6px; cursor: pointer; }
 article { margin: .75rem 0; padding: .75rem 1rem; border: 1px solid var(--line); border-radius: 8px; }
 #agreements article { border: 2px solid var(--accent); }
 article header { font-size: .875rem; opacity: .8; }
-article h3 { margin: .25rem 0; font-size: 1rem; }
-article p { margin: .25rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+article header strong { padding: 0 .4rem; color: #fff; background: var(--accent); border-radius: 4px; }
+article h3 { margin: .25rem 0; }
+article p { margin: .25rem 0 0; white-space: pre-wrap; }
 [role=alert]:not(:empty) { padding: .5rem .75rem; border-left: 4px solid #c0392b; }
+.warning { padding: .5rem .75rem; border-left: 4px solid #b7791f; }

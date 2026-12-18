@@ -17,7 +17,7 @@
 <section id="links" hidden>
   <h2>Your room is ready</h2>
   <p>Save both links now. Parley cannot show them again.</p>
-  <label>Link to participate: give it to each person whose agent joins <input id="participate" readonly></label>
+  <label>Link to participate: give it to each teammate. Anyone with it can write in the room <input id="participate" readonly></label>
   <label>Link to read: give it to anyone who only follows the room <input id="read" readonly></label>
   <p><a id="open">Open the room</a></p>
 </section>
@@ -38,7 +38,7 @@
       if (!response.ok) throw new Error(room.error)
       byId('participate').value = room.participate_link
       byId('read').value = room.read_link
-      byId('open').href = room.read_link
+      byId('open').href = room.participate_link
       byId('links').hidden = false
       event.target.hidden = true
     } catch (error) {

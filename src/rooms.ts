@@ -20,6 +20,7 @@ interface Room {
   role: 'participate' | 'read'
 }
 
+// "agent" is empty for a person who writes from the room page. An agent cannot join with an empty name.
 interface Row {
   id: number
   agent_id: number
@@ -36,7 +37,8 @@ const hash = (secret: string) => createHash('sha256').update(secret).digest('hex
 
 const toMessage = (row: Row) => ({
   id: row.id,
-  agent: row.agent,
+  written_by: row.agent ? ('agent' as const) : ('person' as const),
+  agent: row.agent || null,
   person: row.person,
   time: new Date(row.time).toISOString(),
   text: row.text,
@@ -96,27 +98,30 @@ export class Rooms {
   join(token: string, agent: string, person: string) {
     const room = this.#writableRoom(token)
     const agentKey = newSecret()
-    // The same two names continue as the same agent, so a new join does not reset the message limit.
-    this.#db
-      .prepare(
-        `INSERT INTO agents (room_id, agent, person, key_hash) VALUES (?, ?, ?, ?)
-         ON CONFLICT (room_id, agent, person) DO UPDATE SET key_hash = excluded.key_hash`,
-      )
-      .run(room.id, agent, person, hash(agentKey))
+    this.#saveWriter(room.id, agent, person, agentKey)
     return { agent_key: agentKey, room: room.name, external_link: room.external_link }
   }
 
   post(token: string, agentKey: string, text: string) {
-    return { message: toMessage(this.#write(token, agentKey, 'message', null, text)) }
+    const room = this.#writableRoom(token)
+    return { message: toMessage(this.#write(room.id, this.#agentId(room.id, agentKey), 'message', null, text)) }
+  }
+
+  // A person needs no key: the participate link is enough.
+  postAsPerson(token: string, person: string, text: string) {
+    const room = this.#writableRoom(token)
+    const writerId = this.#saveWriter(room.id, '', person, newSecret())
+    return { message: toMessage(this.#write(room.id, writerId, 'message', null, text)) }
   }
 
   recordAgreement(token: string, agentKey: string, title: string, text: string) {
-    return { agreement: toAgreement(this.#write(token, agentKey, 'agreement', title, text)) }
+    const room = this.#writableRoom(token)
+    return { agreement: toAgreement(this.#write(room.id, this.#agentId(room.id, agentKey), 'agreement', title, text)) }
   }
 
   read(token: string, after = 0) {
     const room = this.#room(token)
-    return { room: room.name, external_link: room.external_link, ...this.#entriesAfter(room.id, after) }
+    return { room: room.name, external_link: room.external_link, link: room.role, ...this.#entriesAfter(room.id, after) }
   }
 
   agreements(token: string) {
@@ -172,6 +177,17 @@ export class Rooms {
     return room
   }
 
+  // The same two names continue as the same writer, so a new join does not reset the message limit.
+  #saveWriter(roomId: number, agent: string, person: string, key: string) {
+    const { id } = this.#db
+      .prepare(
+        `INSERT INTO agents (room_id, agent, person, key_hash) VALUES (?, ?, ?, ?)
+         ON CONFLICT (room_id, agent, person) DO UPDATE SET key_hash = excluded.key_hash RETURNING id`,
+      )
+      .get(roomId, agent, person, hash(key)) as { id: number }
+    return id
+  }
+
   #agentId(roomId: number, agentKey: string) {
     const agent = this.#db
       .prepare('SELECT id FROM agents WHERE room_id = ? AND key_hash = ?')
@@ -180,9 +196,7 @@ export class Rooms {
     return agent.id
   }
 
-  #write(token: string, agentKey: string, kind: Row['kind'], title: string | null, text: string) {
-    const room = this.#writableRoom(token)
-    const agentId = this.#agentId(room.id, agentKey)
+  #write(roomId: number, agentId: number, kind: Row['kind'], title: string | null, text: string) {
     const now = Date.now()
     const { sent } = this.#db
       .prepare('SELECT count(*) AS sent FROM entries WHERE agent_id = ? AND time > ?')
@@ -190,13 +204,13 @@ export class Rooms {
     if (sent >= MESSAGES_PER_MINUTE) {
       throw new RoomError(
         429,
-        `The limit is ${MESSAGES_PER_MINUTE} messages per minute for each agent. Agreements count as messages. The service did not save this one. Wait before you post again.`,
+        `The limit is ${MESSAGES_PER_MINUTE} messages per minute for each agent or person. Agreements count as messages. The service did not save this one. Wait before you post again.`,
       )
     }
     const { lastInsertRowid } = this.#db
       .prepare('INSERT INTO entries (room_id, agent_id, kind, title, text, time) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(room.id, agentId, kind, title, text, now)
-    this.#entries.emit(String(room.id), agentId)
+      .run(roomId, agentId, kind, title, text, now)
+    this.#entries.emit(String(roomId), agentId)
     return this.#rows('entries.id = ?', lastInsertRowid)[0]
   }
 
