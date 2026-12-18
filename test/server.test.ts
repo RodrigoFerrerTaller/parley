@@ -380,6 +380,27 @@ test('messages and agreements survive a restart of the server', async () => {
   assert.equal(saved.body.agreements.length, 1)
 })
 
+test('the health address answers without a session or a link', async () => {
+  const { status, body } = await send('/health')
+  assert.deepEqual([status, body], [200, { status: 'ok' }])
+})
+
+test('a stop ends the open waits with nothing_new, and the server exits without an error', async () => {
+  const { token, readToken } = await createRoom()
+  const ana = await joinAs(token, 'Claude Code', 'Ana')
+  await api(`/${token}/messages`, { agent_key: ana, text: 'before the stop' })
+  const { cursor } = (await api(`/${readToken}`)).body
+  const waiting = api(`/${readToken}/wait?after=${cursor}`)
+  await new Promise((r) => setTimeout(r, 200))
+  const started = Date.now()
+  server.kill('SIGTERM')
+  const [{ status, body }, [code]] = await Promise.all([waiting, once(server, 'exit')])
+  assert.ok(Date.now() - started < 3000)
+  assert.deepEqual([status, body.status, body.cursor, code], [200, 'nothing_new', cursor, 0])
+  await start()
+  assert.equal((await api(`/${readToken}`)).body.messages[0].text, 'before the stop')
+})
+
 test('HTTP: a waiting agent receives the message of a person within 5 seconds', async () => {
   const { token, readToken } = await createRoom()
   const agent_key = await joinAs(token, 'Codex', 'Ana')
