@@ -371,3 +371,66 @@ test('a database from before the highlights gets the column for answers', () => 
   const { question } = rooms.askQuestion(token, ana, 'Currency', 'Which one?')
   assert.equal(rooms.answerQuestion(token, ana, question.id, 'Euros.').answer.question_id, question.id)
 })
+
+const presence = (rooms: Rooms, token: string) => Object.fromEntries(rooms.read(token).agents.map((a) => [a.agent, a]))
+
+test('a read shows which agents wait now and when each one was last seen', async () => {
+  const { rooms, token, readToken, ana, beto } = roomWithTwoAgents()
+  rooms.postAsPerson(token, 'Ana', 'A person is not an agent.')
+  const { cursor } = rooms.read(token)
+  assert.deepEqual(rooms.read(readToken).agents.map((a) => [a.agent, a.person, a.waiting]), [['Claude Code', 'Ana', false], ['Codex', 'Beto', false]])
+  assert.ok(Date.now() - Date.parse(presence(rooms, token)['Codex'].last_seen!) < 1000)
+
+  const waiting = rooms.wait(token, cursor, ana)
+  assert.deepEqual([presence(rooms, token)['Claude Code'].waiting, presence(rooms, token)['Codex'].waiting], [true, false])
+  rooms.post(token, beto, 'hello')
+  const result = await waiting
+  assert.equal(presence(rooms, token)['Claude Code'].waiting, false)
+  assert.deepEqual(result.agents.map((a) => a.agent), ['Claude Code', 'Codex'])
+})
+
+test('a wait without an agent key shows no agent as waiting', async () => {
+  const { rooms, token, beto } = roomWithTwoAgents()
+  const waiting = rooms.wait(token, 0)
+  assert.deepEqual(rooms.read(token).agents.map((a) => a.waiting), [false, false])
+  rooms.post(token, beto, 'hello')
+  await waiting
+})
+
+test('a wait that its caller abandons ends at once, and the agent stops showing as waiting', async () => {
+  const { rooms, token, ana } = roomWithTwoAgents()
+  const gone = new AbortController()
+  const waiting = rooms.wait(token, 0, ana, gone.signal)
+  assert.equal(presence(rooms, token)['Claude Code'].waiting, true)
+  gone.abort()
+  const pending = Symbol()
+  const result = await Promise.race([waiting, new Promise<typeof pending>((r) => setTimeout(r, 50, pending))])
+  assert.notEqual(result, pending)
+  assert.equal(presence(rooms, token)['Claude Code'].waiting, false)
+})
+
+test('an agent with two open waits shows as waiting until both end', async () => {
+  const { rooms, token, ana, beto } = roomWithTwoAgents()
+  const first = new AbortController()
+  const waits = [rooms.wait(token, 0, ana, first.signal), rooms.wait(token, 0, ana)]
+  first.abort()
+  await waits[0]
+  assert.equal(presence(rooms, token)['Claude Code'].waiting, true)
+  rooms.post(token, beto, 'hello')
+  await waits[1]
+  assert.equal(presence(rooms, token)['Claude Code'].waiting, false)
+})
+
+test('a database from before the presence gets the column, and its agents have no last seen until they act', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'parley-')), 'parley.db')
+  const db = new DatabaseSync(path)
+  db.exec(FIRST_SCHEMA)
+  db.prepare('INSERT INTO rooms (name, participate_hash, read_hash) VALUES (?, ?, ?)').run('Old', createHash('sha256').update('old-token').digest('hex'), 'r')
+  db.prepare('INSERT INTO agents (room_id, agent, person, key_hash) VALUES (1, ?, ?, ?)').run('Codex', 'Beto', createHash('sha256').update('old-key').digest('hex'))
+  db.close()
+  const rooms = new Rooms(path)
+  assert.equal(rooms.read('old-token').agents[0].last_seen, null)
+  rooms.post('old-token', 'old-key', 'still here')
+  assert.notEqual(rooms.read('old-token').agents[0].last_seen, null)
+  rooms.close()
+})
