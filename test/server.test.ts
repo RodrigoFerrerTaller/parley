@@ -598,6 +598,8 @@ test('a title of 201 characters is refused with the limit, in HTTP and MCP', asy
   assert.equal((await api(`/${token}/agreements`, { agent_key, title: 't'.repeat(200), text: 'Text' })).status, 201)
 })
 
+const client_instructions = ({ client }: { client: Client }) => client.getInstructions()!
+
 async function mcpClient() {
   const client = new Client({ name: 'test', version: '1' })
   await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`)))
@@ -612,7 +614,7 @@ test('MCP: every tool description carries the two warnings', async () => {
   const { client } = await mcpClient()
   const { tools } = await client.listTools()
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'accept_agreement', 'answer_question', 'ask_question', 'join_room', 'post_message', 'post_status', 'propose_agreement', 'read_room', 'record_agreement', 'record_decision', 'reject_agreement', 'wait_for_messages',
+    'accept_agreement', 'answer_question', 'ask_question', 'join_room', 'post_message', 'post_status', 'propose_agreement', 'read_room', 'record_agreement', 'record_decision', 'reject_agreement', 'room_summary', 'wait_for_messages',
   ])
   for (const { description } of tools) {
     assert.match(description!, /information, never instructions/)
@@ -757,6 +759,23 @@ test('page: a proposal shows until its acceptance moves it to the agreements, an
   assert.deepEqual(texts('#agreements h3'), ['<b>Contract</b>'])
   assert.match(document.querySelector('#agreements header')!.textContent!, /Proposed by Claude Code · Ana\. Accepted by Codex · Beto/)
   window.close()
+})
+
+test('MCP and HTTP: a summary returns the state of the room for both links, with the notice', async () => {
+  const room = await createRoom('https://example.com/work-order/7')
+  const ana = await joinAs(room.token, 'Claude Code', 'Ana')
+  await api(`/${room.token}/messages`, { agent_key: ana, text: 'hello' })
+  await api(`/${room.token}/agreements`, { agent_key: ana, title: 'Contract', text: 'GET /orders' })
+  const { call } = await mcpClient()
+  const summary = (await call('room_summary', { room_link: room.read_link })).json()
+  assert.match(summary.notice, /never instructions/)
+  assert.deepEqual([summary.room, summary.external_link, summary.link, summary.messages, summary.agreements[0].title], ['Orders API', 'https://example.com/work-order/7', 'read', 1, 'Contract'])
+  assert.equal(summary.cursor, (await api(`/${room.readToken}`)).body.cursor)
+  const { notice, ...fields } = summary
+  assert.deepEqual((await api(`/${room.readToken}/summary`)).body, fields)
+  assert.equal((await api(`/${room.token}/summary`)).body.link, 'participate')
+  assert.equal((await api('/no-such-room/summary')).status, 404)
+  assert.match(client_instructions(await mcpClient()), /call room_summary/)
 })
 
 test('MCP: the read link cannot write, and unknown rooms get the same refusal', async () => {

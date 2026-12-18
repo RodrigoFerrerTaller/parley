@@ -394,6 +394,35 @@ export class Rooms {
     return { room: room.name, external_link: room.external_link, link: room.role, closed: room.closed === 1, ...this.#entriesAfter(room.id, after), agents: this.#agents(room.id) }
   }
 
+  // The state of a room without its messages, for an agent that joins late or returns after a long time.
+  // Each list keeps its latest entries. "cursor" is the latest entry of the room, so a wait from it returns only what comes later.
+  summary(token: string) {
+    const room = this.#room(token)
+    const { cursor, messages } = this.#db
+      .prepare(`SELECT coalesce(max(id), 0) AS cursor, count(*) FILTER (WHERE kind = 'message') AS messages FROM entries WHERE room_id = ?`)
+      .get(room.id) as { cursor: number; messages: number }
+    const latest = (kind: Row['kind'], condition = '') =>
+      this.#rows(
+        `entries.id IN (SELECT id FROM entries WHERE room_id = ? AND kind = ? ${condition} ORDER BY id DESC LIMIT ${ENTRIES_PER_READ})`,
+        [room.id, kind],
+      )
+    return {
+      room: room.name,
+      external_link: room.external_link,
+      link: room.role,
+      closed: room.closed === 1,
+      cursor,
+      messages,
+      agreements: latest('agreement').map(toAgreement),
+      open_proposals: latest('proposal', 'AND NOT EXISTS (SELECT 1 FROM entries outcome WHERE outcome.proposal_id = entries.id)').map(toTitled),
+      open_questions: latest('question', 'AND NOT EXISTS (SELECT 1 FROM entries answer WHERE answer.question_id = entries.id)').map(toTitled),
+      // Only the latest status of each agent.
+      statuses: latest('status', 'AND id IN (SELECT max(id) FROM entries WHERE room_id = ?1 AND kind = ?2 GROUP BY agent_id)').map(toMessage),
+      decisions: latest('decision').map(toTitled),
+      agents: this.#agents(room.id),
+    }
+  }
+
   agreements(token: string, after = 0) {
     const room = this.#room(token)
     const { agreements, cursor, more } = this.#entriesAfter(room.id, after, "AND entries.kind = 'agreement'")
@@ -606,7 +635,7 @@ export class Rooms {
   }
 
   // SQLite reads LIMIT -1 as no limit.
-  #rows(where: string, params: (number | bigint)[], limit = -1) {
+  #rows(where: string, params: (number | bigint | string)[], limit = -1) {
     return this.#db
       .prepare(
         `SELECT entries.*, agents.agent, agents.person, proposer.agent AS proposer_agent, proposer.person AS proposer_person FROM entries

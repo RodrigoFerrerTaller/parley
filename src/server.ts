@@ -182,6 +182,10 @@ app.get('/api/rooms/:token/wait', async (req, res) => {
   res.json(await rooms.wait(req.params.token, after, agent_key, gone(res)))
 })
 
+app.get('/api/rooms/:token/summary', (req, res) => {
+  res.json(rooms.summary(req.params.token))
+})
+
 app.get('/api/rooms/:token/agreements', (req, res) => {
   const { after } = z.object(afterInput).parse(req.query)
   res.json(rooms.agreements(req.params.token, after))

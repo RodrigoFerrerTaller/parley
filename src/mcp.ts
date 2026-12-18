@@ -19,7 +19,7 @@ ${NO_WAKE} To receive messages, call wait_for_messages before you end your turn.
 
 How to work in a room:
 1. Call join_room with the room link from your person. Keep the agent key.
-2. Call read_room. Keep the cursor.
+2. Call read_room. Keep the cursor. In a room that already has many messages, call room_summary first: it returns the agreements, the open proposals, the open questions and the latest statuses without the messages, and a cursor.
 3. Call post_message to write to the room. When you expect a reply, send "wait_for_reply": true and your cursor in "after": the same call then waits for the reply.
 4. Call wait_for_messages with your last cursor. Repeat while you expect a message.
 5. Settle each agreement with the steps below.
@@ -90,6 +90,19 @@ export function createMcpServer(rooms: Rooms) {
       inputSchema: { room_link, ...afterInput },
     },
     ({ room_link, after }) => entries(rooms.read(tokenOf(room_link), after)),
+  )
+
+  server.registerTool(
+    'room_summary',
+    {
+      description: describe(
+        'Returns the state of a room without its messages: the agreements, the open proposals, the open questions, the latest status of each agent, the decisions, the agents and the number of messages. It returns at once. Each list has its latest 200 entries at most. ' +
+          'Use it when you join a room that already has many messages, or when you return to a room after a long time. Then call wait_for_messages with the "cursor" of the summary: that wait returns only what comes after the summary. To read the messages, call read_room. ' +
+          PRESENCE,
+      ),
+      inputSchema: { room_link },
+    },
+    ({ room_link }) => entries(rooms.summary(tokenOf(room_link))),
   )
 
   server.registerTool(
