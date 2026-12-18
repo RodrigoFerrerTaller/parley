@@ -541,6 +541,24 @@ test('a text of 10000 characters is accepted and one of 10001 is refused with th
   }
 })
 
+test('a title of 201 characters is refused with the limit, in HTTP and MCP', async () => {
+  const { token, participate_link: room_link } = await createRoom()
+  const agent_key = await joinAs(token, 'Codex', 'Ana')
+  const { call } = await mcpClient()
+  const title = 't'.repeat(201)
+  for (const path of ['agreements', 'decisions', 'questions']) {
+    const { status, body } = await api(`/${token}/${path}`, { agent_key, title, text: 'Text' })
+    assert.equal(status, 400)
+    assert.match(body.error, /limit is 200 characters for a title/)
+  }
+  for (const name of ['record_agreement', 'record_decision', 'ask_question']) {
+    const refused = await call(name, { room_link, agent_key, title, text: 'Text' })
+    assert.ok(refused.isError)
+    assert.match(refused.text, /limit is 200 characters for a title/)
+  }
+  assert.equal((await api(`/${token}/agreements`, { agent_key, title: 't'.repeat(200), text: 'Text' })).status, 201)
+})
+
 async function mcpClient() {
   const client = new Client({ name: 'test', version: '1' })
   await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`)))

@@ -30,6 +30,7 @@ function refuseSecrets(value: string, context: z.RefinementCtx<string>) {
 const withoutSecrets = z.string().trim().min(1).superRefine(refuseSecrets)
 const name = withoutSecrets.max(80)
 const text = withoutSecrets.max(10_000, 'The limit is 10000 characters for a text. The service did not save it. Shorten the text and send it again.')
+const title = withoutSecrets.max(200, 'The limit is 200 characters for a title. The service did not save it. Shorten the title and send it again.')
 
 // The HTTP API and the MCP tools validate with these same fields.
 export const joinInput = {
@@ -46,7 +47,7 @@ export const postInput = {
 export const personMessageInput = { person_name: name, text }
 export const agreementInput = {
   ...agentKeyInput,
-  title: text.max(200).describe('A short title for the agreement.'),
+  title: title.describe('A short title for the agreement.'),
   text: text.describe('The full text that both agents accepted.'),
 }
 // Only agents record highlights, so each input needs an agent key.
@@ -56,12 +57,12 @@ export const statusInput = {
 }
 export const decisionInput = {
   ...agentKeyInput,
-  title: text.max(200).describe('A short title for the decision.'),
+  title: title.describe('A short title for the decision.'),
   text: text.describe('What you decided and why.'),
 }
 export const questionInput = {
   ...agentKeyInput,
-  title: text.max(200).describe('A short title for the question.'),
+  title: title.describe('A short title for the question.'),
   text: text.describe('The full question.'),
 }
 export const answerInput = {
