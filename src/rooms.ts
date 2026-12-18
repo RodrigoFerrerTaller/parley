@@ -74,6 +74,9 @@ export class Rooms {
   #waits = new Map<number, number>()
   // Every open wait holds a connection and a timer, so their number has a limit in each room and in the service.
   #openWaits = 0
+  // Ends each open wait. After a stop, a new wait returns at once.
+  #endWait = new Set<() => void>()
+  #stopped = false
   #maxOpenWaits: number
 
   constructor(path: string, { openWaits = OPEN_WAITS } = {}) {
@@ -147,6 +150,21 @@ export class Rooms {
 
   close() {
     this.#db.close()
+  }
+
+  // True when the database answers.
+  healthy() {
+    try {
+      return this.#db.prepare('SELECT 1 AS ok').get()?.ok === 1
+    } catch {
+      return false
+    }
+  }
+
+  // Before a stop: every open wait returns "nothing_new", so its client gets a response and waits again on the new server.
+  endWaits() {
+    this.#stopped = true
+    for (const end of [...this.#endWait]) end()
   }
 
   // Returns the token of a new session.
@@ -412,10 +430,11 @@ export class Rooms {
       throw new RoomError(429, `The service has too many open waits. It did not start this wait. Read the room now, and wait again in ${WAIT_MS / 1000} seconds.`)
     }
     return new Promise<boolean>((resolve) => {
-      if (signal?.aborted) return resolve(false)
+      if (signal?.aborted || this.#stopped) return resolve(false)
       this.#openWaits++
       const finish = (found: boolean) => {
         this.#openWaits--
+        this.#endWait.delete(onAbort)
         clearTimeout(timer)
         this.#entries.off(event, onEntry)
         signal?.removeEventListener('abort', onAbort)
@@ -433,6 +452,7 @@ export class Rooms {
       const timer = setTimeout(finish, WAIT_MS, false)
       this.#entries.on(event, onEntry)
       signal?.addEventListener('abort', onAbort)
+      this.#endWait.add(onAbort)
       if (self) this.#waits.set(self, (this.#waits.get(self) ?? 0) + 1)
     })
   }

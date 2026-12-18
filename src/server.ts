@@ -60,6 +60,12 @@ function sameSiteOnly(req: Request, _res: Response, next: NextFunction) {
 
 const redirectUri = (req: Request) => `${origin(req)}/auth/google/callback`
 
+// For the health check of the host. It needs no session and shows no data.
+app.get('/health', (_req, res) => {
+  const healthy = rooms.healthy()
+  res.status(healthy ? 200 : 503).json({ status: healthy ? 'ok' : 'unavailable' })
+})
+
 app.get('/auth/google', (req, res) => {
   if (!googleConfigured) return res.redirect('/')
   const state = randomBytes(24).toString('base64url')
@@ -254,3 +260,21 @@ app.use((error: any, _req: Request, res: Response, _next: NextFunction) => {
 const server = app.listen(process.env.PORT ?? 3000, () => {
   console.log(`Parley listens on port ${(server.address() as { port: number }).port}`)
 })
+
+// A deploy sends SIGTERM. The open waits end with a response, the server answers the requests in progress, and the database closes.
+let stopping = false
+function stop() {
+  if (stopping) return
+  stopping = true
+  rooms.endWaits()
+  server.close(() => {
+    rooms.close()
+    process.exit(0)
+  })
+  // A connection becomes idle when its last response ends, so the idle ones are closed until none is left.
+  setInterval(() => server.closeIdleConnections(), 100).unref()
+  // A connection that stays open must not keep the old server alive.
+  setTimeout(() => process.exit(1), 10_000).unref()
+}
+process.on('SIGTERM', stop)
+process.on('SIGINT', stop)
