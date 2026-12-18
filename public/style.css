@@ -230,3 +230,50 @@ article h3 { margin-top: var(--space-1); }
 .home-how .steps > li { margin: 0; }
 .home-how .steps h3 { margin: 0; line-height: var(--space-6); }
 @media (min-width: 60rem) { .home-how .steps { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+
+/* The home page has the look of a dark workspace, on every device: a near-black neutral ramp, translucent white borders,
+   small uppercase labels, tinted pills for states, and a primary button with a soft fill and an accent border.
+   Add the class "studio" to <html>. The room pages keep the theme of the device. */
+.studio {
+  color-scheme: dark;
+  --page: #0b0c0d;
+  --panel: #121314;
+  --field: #191a1b;
+  --quiet: #26282a;
+  --line: rgb(255 255 255 / .08);
+  --line-strong: rgb(255 255 255 / .14);
+  --title: #e7e8ea;
+  --text: #d9dadd;
+  --muted: #a8abb0;
+  --faint: #74777d;
+  --live: #7fb0e8;
+  --live-tint: rgb(88 150 222 / .16);
+}
+.studio body { -webkit-font-smoothing: antialiased; }
+.studio .bar { background: var(--page); }
+.studio main { padding-top: var(--space-10); }
+.studio .home { gap: var(--space-16) var(--space-10); }
+.studio .home h1 { font-size: clamp(2rem, 5vw, 2.75rem); line-height: 1.1; letter-spacing: -.02em; }
+.studio .lead { margin-bottom: var(--space-5); font-size: var(--size-md); line-height: 1.6; }
+.studio .card, .panel { border-radius: 10px; }
+.studio .label, .eyebrow { margin: 0 0 var(--space-2); color: var(--faint); font-size: .6875rem; font-weight: var(--weight-medium); letter-spacing: .11em; text-transform: uppercase; }
+.studio :is(button:not(.secondary), .button) { color: var(--accent); background: var(--tint); font-weight: var(--weight-bold); border: 1px solid var(--accent); }
+.studio :is(button:not(.secondary), .button):hover { background: color-mix(in oklab, var(--accent) 22%, var(--tint)); }
+.studio input { background: var(--field); border-color: var(--line-strong); }
+.pill { display: inline-flex; align-items: center; gap: var(--space-2); width: fit-content; margin: 0; padding: 1px var(--space-2); color: var(--muted); font-size: var(--size-xs); border: 1px solid var(--line); border-radius: 20px; }
+.pill.live { color: var(--live); background: var(--live-tint); border-color: transparent; }
+.dot { width: .4375rem; height: .4375rem; background: currentColor; border-radius: 999px; }
+.pills { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-5) 0 0; padding: 0; list-style: none; }
+.panel { padding: var(--space-5); background: var(--panel); border: 1px solid var(--line); }
+.panel article { background: var(--field); border-radius: 8px; }
+.panel-head { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0 var(--space-3); margin-bottom: var(--space-5); padding-bottom: var(--space-4); border-bottom: 1px solid var(--line); }
+.panel-head .eyebrow { grid-column: 1 / -1; }
+.panel-head h2 { font-size: var(--size-lg); letter-spacing: -.01em; }
+.panel .label { margin-top: var(--space-5); }
+.panel-head + .label { margin-top: 0; }
+.button.wide { display: block; padding: var(--space-3) var(--space-4); text-align: center; border-radius: 8px; }
+.studio .home-how > h2 { margin-bottom: var(--space-5); font-size: var(--size-lg); letter-spacing: -.01em; }
+.studio .home-how .steps > li { padding: var(--space-4) var(--space-4) var(--space-4) calc(var(--space-4) + var(--space-10)); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.studio .home-how .steps > li::before { top: var(--space-4); left: var(--space-4); }
+.studio .home-how .steps h3 { font-size: var(--size-base); }
+.studio .home-how .steps p { margin-top: var(--space-1); color: var(--muted); }

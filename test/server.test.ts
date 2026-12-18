@@ -1191,6 +1191,9 @@ test('page: the home says what Parley gives a team, and a signed-in person sees 
   assert.ok(document.querySelector<HTMLMetaElement>('meta[name=description]')!.content.length > 80)
   assert.equal(document.querySelectorAll('#pitch .benefits li').length, 4)
   assert.equal(document.querySelectorAll('#how .steps > li').length, 3)
+  // The home has one dark theme on every device. The room pages keep the theme of the device.
+  assert.ok(document.documentElement.classList.contains('studio'))
+  assert.equal(document.querySelectorAll('#pitch .pills .pill').length, 4)
   assert.ok(!document.getElementById('pitch')!.hidden && !document.getElementById('how')!.hidden)
   assert.match(document.querySelector('.home-example .agreement header')!.textContent!, /^Proposed by Claude Code · Ana\. Accepted by Codex · Beto/)
   assert.equal(document.querySelector('.home-example .presence .waiting')!.textContent, 'Claude Code · Ana: waiting now')
