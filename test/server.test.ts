@@ -113,21 +113,25 @@ test('a room needs a signed-in person', async () => {
     assert.equal(refused.status, 401)
     assert.match(refused.body.error, /Sign in on the website/)
     assert.equal((await send('/api/my-rooms', undefined, { cookie })).status, 401)
-    assert.equal((await send('/api/my-rooms/1/links', {}, { cookie })).status, 401)
+    for (const action of ['links', 'name', 'close', 'reopen', 'delete', 'person-messages']) {
+      assert.equal((await send(`/api/my-rooms/1/${action}`, { name: 'x', person_name: 'x', text: 'x' }, { cookie })).status, 401)
+    }
   }
 })
 
-test('another website cannot create a room, replace links or sign a person out', async () => {
+test('another website cannot create a room, change a room or sign a person out', async () => {
   const { cookie } = await signIn('Carla')
   const room = await createRoom(undefined, cookie)
   const [{ id }] = await myRooms(cookie)
   for (const from of [{ origin: 'https://evil.example' }, { origin: 'null' }, { 'sec-fetch-site': 'cross-site' }, { 'sec-fetch-site': 'same-site', origin: base }]) {
     const headers = { cookie, ...from } as Record<string, string>
     assert.equal((await api('', { name: 'x' }, headers)).status, 403)
-    assert.equal((await send(`/api/my-rooms/${id}/links`, {}, headers)).status, 403)
+    for (const action of ['links', 'name', 'close', 'reopen', 'delete', 'person-messages']) {
+      assert.equal((await send(`/api/my-rooms/${id}/${action}`, { name: 'x', person_name: 'x', text: 'x' }, headers)).status, 403)
+    }
     assert.equal((await send('/auth/sign-out', {}, headers)).status, 403)
   }
-  assert.equal((await myRooms(cookie)).length, 1)
+  assert.deepEqual((await myRooms(cookie)).map((r: any) => [r.name, r.closed, r.messages]), [['Orders API', false, 0]])
   assert.equal((await api(`/${room.token}`)).status, 200)
   // A browser sends the origin "null" for Parley's own page under its referrer policy.
   assert.equal((await api('', { name: 'x' }, { cookie, origin: 'null', 'sec-fetch-site': 'same-origin' })).status, 201)
@@ -141,7 +145,7 @@ test('an owner replaces the links; the old ones look like an unknown room in HTT
   await api(`/${old.token}/agreements`, { agent_key, title: 'Contract', text: 'GET /orders' })
   const before = (await api(`/${old.token}`)).body
   const [room] = await myRooms(cookie)
-  assert.deepEqual(Object.keys(room), ['id', 'name', 'created', 'messages', 'agreements', 'last_activity'])
+  assert.deepEqual(Object.keys(room), ['id', 'name', 'created', 'closed', 'messages', 'agreements', 'last_activity'])
   assert.ok(Math.abs(Date.parse(room.created) - Date.now()) < 5000)
 
   const other = (await signIn('Eva')).cookie
@@ -177,6 +181,95 @@ test('My rooms counts the messages and agreements of each room and gives its las
   const [empty, room] = await myRooms(cookie)
   assert.deepEqual([room.messages, room.agreements, room.last_activity], [2, 1, agreement.time])
   assert.deepEqual([empty.messages, empty.agreements, empty.last_activity], [0, 0, null])
+})
+
+test('an owner opens a room with the session; the links stay and others get the same 404 as for no room', async () => {
+  const { cookie } = await signIn('Iris')
+  const room = await createRoom(undefined, cookie)
+  const agent_key = await joinAs(room.token, 'Codex', 'Iris')
+  await api(`/${room.token}/messages`, { agent_key, text: 'hello' })
+  await api(`/${room.token}/agreements`, { agent_key, title: 'Contract', text: 'GET /orders' })
+  const [{ id }] = await myRooms(cookie)
+
+  const owned = await send(`/api/my-rooms/${id}`, undefined, { cookie })
+  assert.deepEqual(owned, await api(`/${room.token}`))
+  assert.equal((await send(`/api/my-rooms/${id}/person-messages`, { person_name: 'Iris', text: 'from My rooms' }, { cookie })).status, 201)
+  assert.equal((await api(`/${room.readToken}`)).body.messages[1].text, 'from My rooms')
+  assert.equal((await api(`/${room.token}/messages`, { agent_key, text: 'still here' })).status, 201)
+
+  const other = (await signIn('Joel')).cookie
+  const nothing = await send('/api/my-rooms/999999', undefined, { cookie })
+  assert.equal(nothing.status, 404)
+  for (const refused of [
+    await send(`/api/my-rooms/${id}`),
+    await send(`/api/my-rooms/${id}`, undefined, { cookie: 'session=invented' }),
+    await send(`/api/my-rooms/${id}`, undefined, { cookie: other }),
+  ]) assert.deepEqual(refused, nothing)
+  assert.equal((await send(`/api/my-rooms/${id}/person-messages`, { person_name: 'Joel', text: 'x' }, { cookie: other })).status, 404)
+})
+
+test('an owner renames, closes, reopens and deletes a room; another person changes nothing', async () => {
+  const { cookie } = await signIn('Kira')
+  const room = await createRoom(undefined, cookie)
+  const agent_key = await joinAs(room.token, 'Codex', 'Kira')
+  await api(`/${room.token}/messages`, { agent_key, text: 'hello' })
+  const [{ id }] = await myRooms(cookie)
+  const action = (name: string, body: object = {}, as = cookie) => send(`/api/my-rooms/${id}/${name}`, body, { cookie: as })
+
+  const other = (await signIn('Leo')).cookie
+  for (const [name, body] of [['name', { name: 'Theirs' }], ['close', {}], ['reopen', {}], ['delete', {}]] as const) {
+    assert.deepEqual(await action(name, body, other), await send(`/api/my-rooms/999999/${name}`, body, { cookie }))
+    assert.equal((await action(name, body, other)).status, 404)
+  }
+  assert.deepEqual((await myRooms(cookie)).map((r: any) => [r.name, r.closed]), [['Orders API', false]])
+
+  assert.equal((await action('name', { name: ' ' })).status, 400)
+  assert.equal((await action('name', { name: 'x'.repeat(81) })).status, 400)
+  assert.equal((await action('name', { name: '<i>Orders</i>' })).status, 204)
+  assert.equal((await myRooms(cookie))[0].name, '<i>Orders</i>')
+  assert.equal((await api(`/${room.readToken}`)).body.room, '<i>Orders</i>')
+
+  assert.equal((await action('close')).status, 204)
+  assert.equal((await myRooms(cookie))[0].closed, true)
+  for (const token of [room.token, room.readToken]) {
+    const { body } = await api(`/${token}`)
+    assert.deepEqual([body.closed, body.messages.length], [true, 1])
+    assert.equal((await api(`/${token}/agreements`)).status, 200)
+  }
+  const closed = [
+    await api(`/${room.token}/join`, { agent_name: 'Claude Code', person_name: 'Kira' }),
+    await api(`/${room.token}/messages`, { agent_key, text: 'x' }),
+    await api(`/${room.token}/agreements`, { agent_key, title: 'Contract', text: 'x' }),
+    await api(`/${room.token}/person-messages`, { person_name: 'Kira', text: 'x' }),
+    await action('person-messages', { person_name: 'Kira', text: 'x' }),
+  ]
+  for (const { status, body } of closed) {
+    assert.equal(status, 403)
+    assert.match(body.error, /This room is closed/)
+  }
+  const { call } = await mcpClient()
+  const room_link = room.participate_link
+  for (const [name, args] of [
+    ['join_room', { agent_name: 'Claude Code', person_name: 'Kira' }],
+    ['post_message', { agent_key, text: 'x' }],
+    ['record_agreement', { agent_key, title: 'Contract', text: 'x' }],
+  ] as const) {
+    const result = await call(name, { room_link, ...args })
+    assert.ok(result.isError)
+    assert.match(result.text, /This room is closed/)
+  }
+  assert.equal((await call('read_room', { room_link })).json().closed, true)
+
+  assert.equal((await action('reopen')).status, 204)
+  assert.equal((await myRooms(cookie))[0].closed, false)
+  assert.equal((await call('post_message', { room_link, agent_key, text: 'open again' })).isError, false)
+  assert.equal((await api(`/${room.token}/person-messages`, { person_name: 'Kira', text: 'me too' })).status, 201)
+  assert.ok(await joinAs(room.token, 'Claude Code', 'Kira'))
+
+  assert.equal((await action('delete')).status, 204)
+  assert.deepEqual(await myRooms(cookie), [])
+  for (const token of [room.token, room.readToken]) assert.deepEqual(await api(`/${token}`), await api('/no-such-room'))
+  assert.equal((await send(`/api/my-rooms/${id}`, undefined, { cookie })).status, 404)
 })
 
 test('a session survives a restart and ends with the sign-out', async () => {
@@ -478,6 +571,86 @@ test('page: a signed-in person creates a room, gets two links and replaces them'
   assert.equal((await api(`/${tokenOf(first)}`)).status, 404)
   assert.equal((await api(`/${tokenOf(link('#participate'))}`)).status, 200)
   window.close()
+})
+
+test('page: an owner opens, renames, closes, reopens and deletes a room from My rooms', async () => {
+  const { cookie } = await signIn('Mia')
+  const room = await createRoom(undefined, cookie)
+  const { window } = await openPage(`${base}/`, cookie)
+  const { document } = window
+  const byId = (id: string) => document.getElementById(id)!
+  const item = () => document.querySelector('#rooms li')
+  const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('#rooms button')].find((b) => b.textContent === label)!
+  await until(() => item())
+  const [{ id }] = await myRooms(cookie)
+  assert.equal(document.querySelector<HTMLAnchorElement>('#rooms a')!.getAttribute('href'), `/my-rooms/${id}`)
+
+  button('Rename').click()
+  const name = document.querySelector<HTMLInputElement>('#rename [name=name]')!
+  assert.equal(name.value, 'Orders API')
+  name.value = '<i>Orders</i>'
+  document.querySelector<HTMLButtonElement>('#rename button')!.click()
+  await until(() => item()!.querySelector('b')!.textContent === '<i>Orders</i>')
+  assert.equal(item()!.querySelector('i'), null)
+
+  button('Close').click()
+  await until(() => button('Reopen'))
+  assert.match(item()!.textContent!, /Closed/)
+  button('Reopen').click()
+  await until(() => button('Close'))
+
+  button('Delete').click()
+  assert.match(byId('question').textContent!, /Delete "<i>Orders<\/i>"\?/)
+  byId('keep').click()
+  assert.equal((await api(`/${room.token}`)).status, 200)
+  button('Delete').click()
+  byId('replace').click()
+  await until(() => !item())
+  assert.ok(!byId('no-rooms').hidden)
+  window.close()
+
+  for (const link of [room.participate_link, room.read_link]) {
+    const page = await openPage(link)
+    await until(() => !page.window.document.getElementById('invalid')!.hidden)
+    page.window.close()
+  }
+})
+
+test('page: the owner room shows the messages, the invitation without a link and the form, and a closed room hides the form', async () => {
+  const { cookie } = await signIn('Nora')
+  const room = await createRoom(undefined, cookie)
+  const agent_key = await joinAs(room.token, 'Codex', 'Nora')
+  await api(`/${room.token}/messages`, { agent_key, text: 'hello' })
+  await api(`/${room.token}/agreements`, { agent_key, title: 'Contract', text: 'GET /orders' })
+  const [{ id }] = await myRooms(cookie)
+  const { window } = await openPage(`${base}/my-rooms/${id}`, cookie)
+  const { document } = window
+  const byId = (id: string) => document.getElementById(id)!
+  await until(() => document.querySelector('#agreements article') && !byId('write').hidden)
+  assert.equal(byId('name').textContent, 'Orders API')
+  assert.equal(document.querySelector('#messages p')!.textContent, 'hello')
+  assert.ok(!byId('setup').hidden)
+  assert.ok(byId('prompt').textContent!.includes('join the room <participate link>'))
+  assert.ok(!byId('prompt').textContent!.includes('/my-rooms/'))
+  assert.match(byId('owner-note').textContent!, /replace the links in My rooms/)
+  assert.ok(byId('closed').hidden)
+
+  document.querySelector<HTMLInputElement>('[name=person_name]')!.value = 'Nora'
+  document.querySelector<HTMLTextAreaElement>('[name=text]')!.value = 'From the owner page.'
+  document.querySelector<HTMLButtonElement>('#write button')!.click()
+  await until(() => document.querySelectorAll('#messages article').length === 2)
+  assert.equal((await api(`/${room.token}`)).body.messages[1].written_by, 'person')
+
+  await send(`/api/my-rooms/${id}/close`, {}, { cookie })
+  await until(() => !byId('closed').hidden)
+  assert.ok(byId('write').hidden && byId('setup').hidden)
+  await send(`/api/my-rooms/${id}/reopen`, {}, { cookie })
+  await until(() => !byId('write').hidden)
+  window.close()
+
+  const stranger = await openPage(`${base}/my-rooms/${id}`, (await signIn('Omar')).cookie)
+  await until(() => !stranger.window.document.getElementById('invalid')!.hidden)
+  stranger.window.close()
 })
 
 test('page: a person who is not signed in sees the Google button, also after a cancelled or failed sign-in', async () => {

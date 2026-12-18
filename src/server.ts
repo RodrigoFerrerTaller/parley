@@ -13,6 +13,12 @@ const dataDir = process.env.RAILWAY_VOLUME_MOUNT_PATH ?? 'data'
 mkdirSync(dataDir, { recursive: true })
 const rooms = new Rooms(join(dataDir, 'parley.db'))
 
+// A room without a message or an agreement for this many days is deleted with its links.
+const inactiveDays = Number(process.env.ROOM_INACTIVE_DAYS || 90)
+if (!(inactiveDays > 0)) throw new Error('ROOM_INACTIVE_DAYS must be a number greater than 0.')
+rooms.deleteInactive(inactiveDays)
+setInterval(() => rooms.deleteInactive(inactiveDays), 60 * 60_000).unref()
+
 const app = express()
 // Railway ends HTTPS in one proxy before this server. Only that proxy is trusted, so a client cannot choose req.ip.
 app.set('trust proxy', 1)
@@ -93,6 +99,36 @@ app.post('/api/my-rooms/:id/links', sameSiteOnly, (req, res) => {
   res.json({ room: room.name, external_link: room.external_link, ...links(req, room) })
 })
 
+// Without a session, the answer is the same as for a room of another person.
+app.get('/api/my-rooms/:id', (req, res) => {
+  const { after } = z.object(afterInput).parse(req.query)
+  res.json(rooms.readOwned(rooms.person(cookie(req, 'session'))?.id ?? 0, String(req.params.id), after))
+})
+
+app.post('/api/my-rooms/:id/person-messages', sameSiteOnly, (req, res) => {
+  const { person_name, text } = z.object(personMessageInput).parse(req.body)
+  res.status(201).json(rooms.postAsOwner(signedIn(req).id, String(req.params.id), person_name, text))
+})
+
+app.post('/api/my-rooms/:id/name', sameSiteOnly, (req, res) => {
+  const person = signedIn(req)
+  const { name } = z.object({ name: roomInput.name }).parse(req.body)
+  rooms.rename(person.id, String(req.params.id), name)
+  res.status(204).end()
+})
+
+for (const [action, closed] of [['close', true], ['reopen', false]] as const) {
+  app.post(`/api/my-rooms/:id/${action}`, sameSiteOnly, (req, res) => {
+    rooms.setClosed(signedIn(req).id, String(req.params.id), closed)
+    res.status(204).end()
+  })
+}
+
+app.post('/api/my-rooms/:id/delete', sameSiteOnly, (req, res) => {
+  rooms.delete(signedIn(req).id, String(req.params.id))
+  res.status(204).end()
+})
+
 app.post('/api/rooms', sameSiteOnly, (req, res) => {
   const person = signedIn(req)
   const { name, external_link } = z.object(roomInput).parse(req.body)
@@ -148,7 +184,7 @@ app.all('/mcp', (_req, res) => {
 
 const publicDir = join(import.meta.dirname, '../public')
 app.use(express.static(publicDir))
-app.get('/r/:token', (_req, res) => {
+app.get(['/r/:token', '/my-rooms/:id'], (_req, res) => {
   res.sendFile('room.html', { root: publicDir })
 })
 

@@ -168,6 +168,27 @@ test('a wait that started with an old link returns nothing after the replacement
   await assert.rejects(waiting, { status: 404 })
 })
 
+const DAY = 24 * 60 * 60_000
+
+test('a room without activity for the configured days is deleted with its links, messages and agreements', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 })
+  const { rooms, token, readToken, ana } = roomWithTwoAgents()
+  rooms.recordAgreement(token, ana, 'Contract', 'GET /orders')
+  const owner = signIn(rooms, 'Ana')
+  const empty = rooms.create(owner, 'Empty')
+  t.mock.timers.tick(DAY - 2)
+  const busy = rooms.create(owner, 'Busy')
+  t.mock.timers.tick(1)
+  assert.equal(rooms.deleteInactive(1), 0)
+  t.mock.timers.tick(1)
+  rooms.postAsPerson(busy.participateToken, 'Ana', 'still here')
+  assert.equal(rooms.deleteInactive(1), 2)
+  for (const deleted of [token, readToken, empty.participateToken, empty.readToken]) assert.throws(() => rooms.read(deleted), { status: 404 })
+  assert.deepEqual(rooms.ownedBy(owner).map((room) => room.name), ['Busy'])
+  t.mock.timers.tick(DAY)
+  assert.equal(rooms.deleteInactive(1), 1)
+})
+
 // The schema of the version before sign-in (commit 1869a18).
 const FIRST_SCHEMA = `
   CREATE TABLE IF NOT EXISTS rooms (
@@ -214,4 +235,20 @@ test('a room from the version without owners opens with its links and belongs to
   const ana = signIn(rooms, 'Ana')
   assert.deepEqual(rooms.ownedBy(ana), [])
   assert.throws(() => rooms.replaceLinks(ana, '1'), { status: 404 })
+})
+
+test('the automatic deletion removes a room without owner by its last entry, and keeps one without entries', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'parley-')), 'parley.db')
+  const hash = (secret: string) => createHash('sha256').update(secret).digest('hex')
+  const db = new DatabaseSync(path)
+  db.exec(FIRST_SCHEMA)
+  db.prepare('INSERT INTO rooms (name, participate_hash, read_hash) VALUES (?, ?, ?)').run('Old room', hash('write'), hash('read'))
+  db.prepare('INSERT INTO rooms (name, participate_hash, read_hash) VALUES (?, ?, ?)').run('Empty room', hash('write2'), hash('read2'))
+  db.exec(`INSERT INTO agents VALUES (1, 1, 'Codex', 'Ana', 'x'); INSERT INTO entries VALUES (1, 1, 1, 'message', NULL, 'hello', 0)`)
+  db.close()
+
+  const rooms = new Rooms(path)
+  assert.equal(rooms.deleteInactive(1), 1)
+  for (const token of ['write', 'read']) assert.throws(() => rooms.read(token), { status: 404 })
+  assert.equal(rooms.read('read2').room, 'Empty room')
 })

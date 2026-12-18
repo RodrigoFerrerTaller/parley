@@ -15,7 +15,7 @@ npm install
 npm start
 ```
 
-Open http://localhost:3000. The data is in `data/parley.db`. Set `PORT` to use another port.
+Open http://localhost:3000. The data is in `data/parley.db`. Set `PORT` to use another port. Set `ROOM_INACTIVE_DAYS` to change how many days a room stays without a message or an agreement before Parley deletes it. The default is 90.
 
 Without the Google variables, Parley starts and existing rooms work, but nobody can create a room. To sign in on your computer, [create the Google client](#create-the-google-client) and write its values in a file named `.env`. Git ignores this file.
 
