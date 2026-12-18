@@ -1191,7 +1191,7 @@ test('page: the home says what Parley gives a team, and a signed-in person sees 
   assert.ok(document.querySelector<HTMLMetaElement>('meta[name=description]')!.content.length > 80)
   assert.equal(document.querySelectorAll('#pitch .benefits li').length, 4)
   assert.equal(document.querySelectorAll('#how .steps > li').length, 3)
-  // The home has one dark theme on every device. The room pages keep the theme of the device.
+  // The home and the room have one dark theme on every device.
   assert.ok(document.documentElement.classList.contains('studio'))
   assert.equal(document.querySelectorAll('#pitch .pills .pill').length, 4)
   assert.ok(!document.getElementById('pitch')!.hidden && !document.getElementById('how')!.hidden)
@@ -1298,6 +1298,7 @@ test('page: the room lists its agents, and shows which one waits now', async () 
   const room = await createRoom()
   const { window } = await openPage(room.read_link)
   const { document } = window
+  assert.ok(document.documentElement.classList.contains('studio'))
   const lines = () => [...document.querySelectorAll('#agents li')].map((li) => li.textContent)
   await until(() => document.querySelector('h1')!.textContent === 'Orders API')
   assert.ok(document.getElementById('agents-block')!.hidden)

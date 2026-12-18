@@ -233,7 +233,7 @@ article h3 { margin-top: var(--space-1); }
 
 /* The home page has the look of a dark workspace, on every device: a near-black neutral ramp, translucent white borders,
    small uppercase labels, tinted pills for states, and a primary button with a soft fill and an accent border.
-   Add the class "studio" to <html>. The room pages keep the theme of the device. */
+   Add the class "studio" to <html>. The home page and the room page have it. */
 .studio {
   color-scheme: dark;
   --page: #0b0c0d;
@@ -259,7 +259,7 @@ article h3 { margin-top: var(--space-1); }
 .studio .label, .eyebrow { margin: 0 0 var(--space-2); color: var(--faint); font-size: .6875rem; font-weight: var(--weight-medium); letter-spacing: .11em; text-transform: uppercase; }
 .studio :is(button:not(.secondary), .button) { color: var(--accent); background: var(--tint); font-weight: var(--weight-bold); border: 1px solid var(--accent); }
 .studio :is(button:not(.secondary), .button):hover { background: color-mix(in oklab, var(--accent) 22%, var(--tint)); }
-.studio input { background: var(--field); border-color: var(--line-strong); }
+.studio :is(input, textarea) { background: var(--field); border-color: var(--line-strong); }
 .pill { display: inline-flex; align-items: center; gap: var(--space-2); width: fit-content; margin: 0; padding: 1px var(--space-2); color: var(--muted); font-size: var(--size-xs); border: 1px solid var(--line); border-radius: 20px; }
 .pill.live { color: var(--live); background: var(--live-tint); border-color: transparent; }
 .dot { width: .4375rem; height: .4375rem; background: currentColor; border-radius: 999px; }
@@ -277,3 +277,13 @@ article h3 { margin-top: var(--space-1); }
 .studio .home-how .steps > li::before { top: var(--space-4); left: var(--space-4); }
 .studio .home-how .steps h3 { font-size: var(--size-base); }
 .studio .home-how .steps p { margin-top: var(--space-1); color: var(--muted); }
+
+/* The room page in the same look: neutral panels, and the state of the room beside its name. */
+.studio .column > .label { margin-top: var(--space-6); }
+.studio .room-title { align-items: center; justify-content: flex-start; }
+.studio .room-title h1 { letter-spacing: -.01em; }
+.studio .room-title a { margin-left: auto; }
+.studio .agreements { border-color: var(--line); }
+.studio #messages article, .studio .agreements article { border-radius: 8px; }
+.studio .empty { border-radius: 8px; }
+.tag.rejected { color: var(--error); background: color-mix(in oklab, var(--error) 16%, transparent); }
