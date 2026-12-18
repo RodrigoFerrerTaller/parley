@@ -37,13 +37,74 @@ test('the 21st message in a minute is refused, also after the agent joins again'
   t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 })
   const { rooms, token, ana, beto } = roomWithTwoAgents()
   for (let i = 0; i < 20; i++) rooms.post(token, ana, `${i}`)
-  const refused = { status: 429, message: /20 messages per minute/ }
+  const refused = { status: 429, message: /20 messages per minute.*Try again in 60 seconds/ }
   assert.throws(() => rooms.post(token, ana, 'x'), refused)
   const newKey = rooms.join(token, 'Claude Code', 'Ana').agent_key
   assert.throws(() => rooms.post(token, newKey, 'x'), refused)
   rooms.post(token, beto, 'another agent has its own limit')
   t.mock.timers.tick(60_000)
   rooms.post(token, newKey, 'a minute later')
+})
+
+// Writes as one agent, at the 20 messages per minute that an agent may post.
+function fill(t: { mock: { timers: { tick(ms: number): void } } }, write: (i: number) => void, count: number) {
+  for (let i = 0; i < count; i++) {
+    if (i && i % 20 === 0) t.mock.timers.tick(60_000)
+    write(i)
+  }
+}
+
+test('a read returns 200 entries and says that more follow; the cursor gets the rest without repeats', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 })
+  const { rooms, token, readToken, ana } = roomWithTwoAgents()
+  fill(t, (i) => rooms.post(token, ana, `${i}`), 500)
+  const pages = [rooms.read(readToken)]
+  while (pages.at(-1)!.more) pages.push(rooms.read(readToken, pages.at(-1)!.cursor))
+  assert.deepEqual(pages.map((page) => [page.messages.length, page.more]), [[200, true], [200, true], [100, false]])
+  const texts = pages.flatMap((page) => page.messages.map((m) => m.text))
+  assert.deepEqual(texts, Array.from({ length: 500 }, (_, i) => `${i}`))
+})
+
+test('a wait and the agreements return 200 entries at most, with the same cursor', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 })
+  const { rooms, token, readToken, ana, beto } = roomWithTwoAgents()
+  fill(t, (i) => rooms.recordAgreement(token, ana, `${i}`, 'x'), 250)
+  const waited = await rooms.wait(readToken, 0, beto)
+  assert.deepEqual([waited.agreements.length, waited.more], [200, true])
+  const first = rooms.agreements(readToken)
+  assert.deepEqual([first.agreements.length, first.more, first.cursor], [200, true, waited.cursor])
+  const rest = rooms.agreements(readToken, first.cursor)
+  assert.deepEqual([rest.agreements.length, rest.more, rest.agreements[0].title], [50, false, '200'])
+})
+
+test('a room refuses the 121st message in a minute, also from new names and from people', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 })
+  const { rooms, token } = roomWithTwoAgents()
+  for (let agent = 0; agent < 6; agent++) {
+    const key = rooms.join(token, `Agent ${agent}`, 'Ana').agent_key
+    for (let i = 0; i < 20; i++) rooms.post(token, key, 'x')
+  }
+  t.mock.timers.tick(30_000)
+  const refused = { status: 429, message: /120 messages per minute in each room.*Try again in 30 seconds/ }
+  const fresh = rooms.join(token, 'Agent 7', 'Ana').agent_key
+  assert.throws(() => rooms.post(token, fresh, 'x'), refused)
+  assert.throws(() => rooms.postAsPerson(token, 'Somebody new', 'x'), refused)
+  assert.throws(() => rooms.recordAgreement(token, fresh, 't', 'x'), refused)
+  t.mock.timers.tick(30_000)
+  rooms.post(token, fresh, 'a minute later')
+})
+
+test('a room refuses the 51st name, agent or person; names already in the room still write', () => {
+  const { rooms, token, ana } = roomWithTwoAgents()
+  for (let i = 2; i < 49; i++) rooms.join(token, `Agent ${i}`, 'Ana')
+  rooms.postAsPerson(token, 'Carla', 'the 50th name')
+  const refused = { status: 429, message: /limit is 50 agents and people in each room/ }
+  assert.throws(() => rooms.join(token, 'Agent 51', 'Ana'), refused)
+  assert.throws(() => rooms.postAsPerson(token, 'Dani', 'x'), refused)
+  const again = rooms.join(token, 'Claude Code', 'Ana').agent_key
+  rooms.post(token, again, 'still here')
+  rooms.postAsPerson(token, 'Carla', 'me too')
+  assert.throws(() => rooms.post(token, ana, 'old key'), { status: 403 })
 })
 
 test('a message that arrives between a read and a post is not missed', async () => {
