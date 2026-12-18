@@ -11,6 +11,8 @@ const ROOMS_PER_DAY = 10
 const DAY_MS = 24 * 60 * 60_000
 export const SESSION_MS = 30 * DAY_MS
 
+const NOT_YOURS = 'You have no room with this ID.'
+
 export class RoomError extends Error {
   status: number
   constructor(status: number, message: string) {
@@ -24,6 +26,7 @@ interface Room {
   name: string
   external_link: string | null
   role: 'participate' | 'read'
+  closed: number
 }
 
 // "agent" is empty for a person who writes from the room page. An agent cannot join with an empty name.
@@ -107,6 +110,9 @@ export class Rooms {
         COMMIT;
       `)
     }
+    if (!this.#db.prepare(`SELECT 1 FROM pragma_table_info('rooms') WHERE name = 'closed'`).get()) {
+      this.#db.exec('ALTER TABLE rooms ADD COLUMN closed INTEGER NOT NULL DEFAULT 0')
+    }
   }
 
   close() {
@@ -157,15 +163,16 @@ export class Rooms {
   ownedBy(ownerId: number) {
     const rows = this.#db
       .prepare(
-        `SELECT id, name, created,
+        `SELECT id, name, created, closed,
            (SELECT count(*) FROM entries WHERE room_id = rooms.id AND kind = 'message') AS messages,
            (SELECT count(*) FROM entries WHERE room_id = rooms.id AND kind = 'agreement') AS agreements,
            (SELECT max(time) FROM entries WHERE room_id = rooms.id) AS last_activity
          FROM rooms WHERE owner_id = ? ORDER BY id DESC`,
       )
-      .all(ownerId) as { id: number; name: string; created: number; messages: number; agreements: number; last_activity: number | null }[]
+      .all(ownerId) as { id: number; name: string; created: number; closed: number; messages: number; agreements: number; last_activity: number | null }[]
     return rows.map((row) => ({
       ...row,
+      closed: row.closed === 1,
       created: new Date(row.created).toISOString(),
       last_activity: row.last_activity === null ? null : new Date(row.last_activity).toISOString(),
     }))
@@ -177,8 +184,38 @@ export class Rooms {
     const room = this.#db
       .prepare('UPDATE rooms SET participate_hash = ?, read_hash = ? WHERE id = ? AND owner_id = ? RETURNING name, external_link')
       .get(hash(participateToken), hash(readToken), roomId, ownerId) as Pick<Room, 'name' | 'external_link'> | undefined
-    if (!room) throw new RoomError(404, 'You have no room with this ID.')
+    if (!room) throw new RoomError(404, NOT_YOURS)
     return { ...room, participateToken, readToken }
+  }
+
+  rename(ownerId: number, roomId: string, name: string) {
+    this.#changeOwned('UPDATE rooms SET name = ? WHERE id = ? AND owner_id = ? RETURNING id', name, roomId, ownerId)
+  }
+
+  setClosed(ownerId: number, roomId: string, closed: boolean) {
+    this.#changeOwned('UPDATE rooms SET closed = ? WHERE id = ? AND owner_id = ? RETURNING id', closed ? 1 : 0, roomId, ownerId)
+  }
+
+  delete(ownerId: number, roomId: string) {
+    if (!this.#deleteRooms('id = ? AND owner_id = ?', roomId, ownerId)) throw new RoomError(404, NOT_YOURS)
+  }
+
+  // A room without entries counts from its creation.
+  // A room from the version without owners has no creation date, so it stays while it has no entries.
+  deleteInactive(days: number) {
+    return this.#deleteRooms('coalesce((SELECT max(time) FROM entries WHERE room_id = rooms.id), created) <= ?', Date.now() - days * DAY_MS)
+  }
+
+  // The owner reads and writes with the session, as with the participate link.
+  readOwned(ownerId: number, roomId: string, after = 0) {
+    const room = this.#ownedRoom(ownerId, roomId)
+    return { room: room.name, external_link: room.external_link, link: room.role, closed: room.closed === 1, ...this.#entriesAfter(room.id, after) }
+  }
+
+  postAsOwner(ownerId: number, roomId: string, person: string, text: string) {
+    const room = this.#writable(this.#ownedRoom(ownerId, roomId))
+    const writerId = this.#saveWriter(room.id, '', person, newSecret())
+    return { message: toMessage(this.#write(room.id, writerId, 'message', null, text)) }
   }
 
   join(token: string, agent: string, person: string) {
@@ -207,7 +244,7 @@ export class Rooms {
 
   read(token: string, after = 0) {
     const room = this.#room(token)
-    return { room: room.name, external_link: room.external_link, link: room.role, ...this.#entriesAfter(room.id, after) }
+    return { room: room.name, external_link: room.external_link, link: room.role, closed: room.closed === 1, ...this.#entriesAfter(room.id, after) }
   }
 
   agreements(token: string, after = 0) {
@@ -250,7 +287,7 @@ export class Rooms {
     const tokenHash = hash(token)
     const room = this.#db
       .prepare(
-        `SELECT id, name, external_link, CASE WHEN participate_hash = ? THEN 'participate' ELSE 'read' END AS role
+        `SELECT id, name, external_link, closed, CASE WHEN participate_hash = ? THEN 'participate' ELSE 'read' END AS role
          FROM rooms WHERE participate_hash = ? OR read_hash = ?`,
       )
       .get(tokenHash, tokenHash, tokenHash) as unknown as Room | undefined
@@ -258,12 +295,48 @@ export class Rooms {
     return room
   }
 
+  #ownedRoom(ownerId: number, roomId: string) {
+    const room = this.#db
+      .prepare(`SELECT id, name, external_link, closed, 'participate' AS role FROM rooms WHERE id = ? AND owner_id = ?`)
+      .get(roomId, ownerId) as unknown as Room | undefined
+    if (!room) throw new RoomError(404, NOT_YOURS)
+    return room
+  }
+
   #writableRoom(token: string) {
-    const room = this.#room(token)
+    return this.#writable(this.#room(token))
+  }
+
+  #writable(room: Room) {
     if (room.role === 'read') {
       throw new RoomError(403, 'This is a read link. A read link cannot join, post or record. Ask your person for the participate link.')
     }
+    if (room.closed) {
+      throw new RoomError(403, 'This room is closed. Nobody can join, post or record in it. You can still read the room. Tell your person that the owner closed the room.')
+    }
     return room
+  }
+
+  #changeOwned(sql: string, ...params: (string | number)[]) {
+    if (!this.#db.prepare(sql).get(...params)) throw new RoomError(404, NOT_YOURS)
+  }
+
+  // Deletes the rooms with their agents, messages and agreements. Returns the number of deleted rooms.
+  // The ids are chosen first, because "where" can depend on the entries that the first DELETE removes.
+  #deleteRooms(where: string, ...params: (string | number)[]) {
+    const ids = JSON.stringify((this.#db.prepare(`SELECT id FROM rooms WHERE ${where}`).all(...params) as { id: number }[]).map((room) => room.id))
+    this.#db.exec('BEGIN')
+    try {
+      for (const table of ['entries', 'agents']) {
+        this.#db.prepare(`DELETE FROM ${table} WHERE room_id IN (SELECT value FROM json_each(?))`).run(ids)
+      }
+      const { changes } = this.#db.prepare('DELETE FROM rooms WHERE id IN (SELECT value FROM json_each(?))').run(ids)
+      this.#db.exec('COMMIT')
+      return Number(changes)
+    } catch (error) {
+      this.#db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   // The same two names continue as the same writer, so a new join does not reset the message limit.

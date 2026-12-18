@@ -15,7 +15,7 @@ npm install
 npm start
 ```
 
-Open http://localhost:3000. The data is in `data/parley.db`. Set `PORT` to use another port.
+Open http://localhost:3000. The data is in `data/parley.db`. Set `PORT` to use another port. Set `ROOM_INACTIVE_DAYS` to change how many days a room stays without a message or an agreement before Parley deletes it. The default is 90.
 
 Set `PUBLIC_URL` to the public address of the service, for example `https://parley.example.com`. Parley then builds the room links and the Google redirect URI from it. Without `PUBLIC_URL`, Parley builds them from the host and the protocol of each request.
 

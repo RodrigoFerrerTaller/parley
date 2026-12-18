@@ -41,13 +41,44 @@ for (const button of document.querySelectorAll('[data-copy]')) {
   })
 }
 
-function askToReplace(room) {
-  byId('question').textContent = `Replace the links of "${room.name}"? The old links stop working at once, for people and for agents. The messages and agreements stay.`
-  byId('replace').onclick = () => replaceLinks(room)
+function ask(question, label, action) {
+  byId('rename').hidden = true
+  byId('question').textContent = question
+  byId('replace').textContent = label
+  byId('replace').onclick = action
   byId('confirm').hidden = false
   byId('keep').focus()
 }
+const askToReplace = (room) =>
+  ask(`Replace the links of "${room.name}"? The old links stop working at once, for people and for agents. The messages and agreements stay.`, 'Replace links', () => replaceLinks(room))
+const askToDelete = (room) =>
+  ask(`Delete "${room.name}"? Its links, messages and agreements stop existing. You cannot undo this.`, 'Delete room', () => change(room, 'delete'))
 byId('keep').addEventListener('click', () => (byId('confirm').hidden = true))
+
+function askToRename(room) {
+  byId('confirm').hidden = true
+  const form = byId('rename')
+  form.elements.name.value = room.name
+  form.onsubmit = (event) => {
+    event.preventDefault()
+    change(room, 'name', { name: form.elements.name.value })
+  }
+  form.hidden = false
+  form.elements.name.focus()
+}
+byId('rename-cancel').addEventListener('click', () => (byId('rename').hidden = true))
+
+// Renames, closes, reopens or deletes a room, then shows the list again.
+async function change(room, action, body = {}) {
+  byId('confirm').hidden = byId('rename').hidden = true
+  byId('rooms-error').textContent = ''
+  try {
+    await request(`/api/my-rooms/${room.id}/${action}`, body)
+  } catch (error) {
+    byId('rooms-error').textContent = error.message
+  }
+  showRooms()
+}
 
 async function replaceLinks(room) {
   byId('confirm').hidden = true
@@ -78,10 +109,24 @@ async function showRooms() {
             `last activity ${new Date(room.last_activity).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })}`,
           ].join(' · ')
       const text = document.createElement('div')
-      text.append(name, ` · ${created}`, activity)
-      const button = Object.assign(document.createElement('button'), { type: 'button', className: 'secondary', textContent: 'Replace links' })
-      button.addEventListener('click', () => askToReplace(room))
-      item.append(text, button)
+      text.append(name, ` · ${created}`)
+      if (room.closed) text.append(' ', Object.assign(document.createElement('span'), { className: 'tag', textContent: 'Closed' }))
+      text.append(activity)
+      const open = Object.assign(document.createElement('a'), { className: 'button secondary', href: `/my-rooms/${room.id}`, textContent: 'Open' })
+      const actions = document.createElement('span')
+      actions.className = 'actions'
+      actions.append(open)
+      for (const [label, onClick] of [
+        ['Replace links', () => askToReplace(room)],
+        ['Rename', () => askToRename(room)],
+        room.closed ? ['Reopen', () => change(room, 'reopen')] : ['Close', () => change(room, 'close')],
+        ['Delete', () => askToDelete(room)],
+      ]) {
+        const button = Object.assign(document.createElement('button'), { type: 'button', className: 'secondary', textContent: label })
+        button.addEventListener('click', onClick)
+        actions.append(button)
+      }
+      item.append(text, actions)
       return item
     }))
   } catch (error) {

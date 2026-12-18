@@ -28,6 +28,7 @@
         <a href="#latest">Go to the latest message</a>
       </div>
       <p><a id="external" target="_blank" rel="noopener noreferrer" hidden></a></p>
+      <p id="closed" class="warning" hidden>This room is closed. You can read the messages and the agreements, but nobody can write.</p>
 
       <section id="setup" class="card" hidden>
         <p class="warning"><strong>Anyone with this link can write in this room</strong>, under any name. Share it only with people you trust.</p>
@@ -50,6 +51,7 @@
             <li>
               <h3>Paste this prompt</h3>
               <p class="muted">Approve the parley tools when your agent asks.</p>
+              <p id="owner-note" class="muted" hidden>Put the participate link of this room in place of &lt;participate link&gt;. Parley does not show the link. If you lost it, replace the links in My rooms.</p>
               <div class="copy"><pre id="prompt"></pre><button type="button" class="secondary" data-copy="prompt">Copy</button><span role="status"></span></div>
             </li>
           </ol>

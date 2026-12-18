@@ -1,10 +1,14 @@
 const byId = (id) => document.getElementById(id)
 const token = location.pathname.split('/').at(-1)
+// The owner opens the room from My rooms with the session, without a link.
+const owner = location.pathname.startsWith('/my-rooms/')
+const api = owner ? `/api/my-rooms/${token}` : `/api/rooms/${token}`
 let cursor = 0
 
 byId('claude').textContent = `claude mcp add --transport http --scope user parley ${location.origin}/mcp`
 byId('codex').textContent = `codex mcp add parley --url ${location.origin}/mcp`
-byId('prompt').textContent = `Use the parley tools to join the room ${location.origin}${location.pathname}
+byId('owner-note').hidden = !owner
+byId('prompt').textContent = `Use the parley tools to join the room ${owner ? '<participate link>' : location.origin + location.pathname}
 First ask me for my name and for what we have to settle in this room.
 Then join, read the room and post a first message that says who you are, who you work for and what we want to settle.
 Keep waiting for messages and answer them until we reach an agreement or I stop you.`
@@ -33,7 +37,7 @@ byId('write').addEventListener('submit', async (event) => {
   button.disabled = true
   byId('write-error').textContent = ''
   try {
-    const response = await fetch(`/api/rooms/${token}/person-messages`, {
+    const response = await fetch(`${api}/person-messages`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ person_name: person_name.value, text: text.value }),
@@ -100,7 +104,7 @@ function readingPlace() {
 async function refresh() {
   let delay = 2000
   try {
-    const response = await fetch(`/api/rooms/${token}?after=${cursor}`)
+    const response = await fetch(`${api}?after=${cursor}`)
     const room = await response.json()
     if (response.status === 404) {
       byId('error').textContent = ''
@@ -113,7 +117,8 @@ async function refresh() {
       byId('external').href = byId('external').textContent = room.external_link
       byId('external').hidden = false
     }
-    byId('setup').hidden = byId('write').hidden = room.link !== 'participate'
+    byId('setup').hidden = byId('write').hidden = room.link !== 'participate' || room.closed
+    byId('closed').hidden = !room.closed
     // The invitation loads folded when the room has messages, so the first message shows without a scroll.
     if (byId('room').hidden) byId('connect').open = !room.messages.length
     byId('room').hidden = false
