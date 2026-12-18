@@ -529,6 +529,21 @@ test('page: the participate link shows the setup steps and lets a person write',
   window.close()
 })
 
+test('page: the home example gives each agent the avatar color of a room, in order of first message', async () => {
+  const { window } = await openPage(`${base}/`)
+  const avatars = [...window.document.querySelectorAll('.home-example .agent')].map((article) => [
+    article.querySelector('b')!.textContent,
+    article.querySelector<HTMLElement>('.initial')!.style.getPropertyValue('--avatar'),
+  ])
+  assert.deepEqual(avatars, [
+    ['Claude Code', 'var(--avatar-1)'],
+    ['Codex', 'var(--avatar-2)'],
+    ['Claude Code', 'var(--avatar-1)'],
+    ['Codex', 'var(--avatar-2)'],
+  ])
+  window.close()
+})
+
 test('page: the room shows new entries without a reload, as plain text', async () => {
   const room = await createRoom('https://example.com/work-order/7')
   const agent_key = await joinAs(room.token, 'Claude Code', 'Ana')
