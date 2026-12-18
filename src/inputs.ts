@@ -61,6 +61,16 @@ export const joinInput = {
 export const postInput = {
   ...agentKeyInput,
   text: text.describe('The message.'),
+  wait_for_reply: z
+    .boolean()
+    .optional()
+    .describe('Send true to wait up to 25 seconds for a reply in this same call. The response then has the same fields as wait_for_messages.'),
+  after: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe('The cursor from your last read or wait. Required with "wait_for_reply": true. The wait starts at this cursor.'),
 }
 export const personMessageInput = { person_name: name, text }
 export const agreementInput = {
