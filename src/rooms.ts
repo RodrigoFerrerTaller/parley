@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { DatabaseSync } from 'node:sqlite'
+import { sameName } from './inputs.ts'
 
 const WAIT_MS = 25_000 // Codex stops a tool call after 60 seconds by default.
 const MESSAGES_PER_MINUTE = 20
@@ -224,10 +225,27 @@ export class Rooms {
     return { message: toMessage(this.#write(room.id, writerId, 'message', null, text)) }
   }
 
-  join(token: string, agent: string, person: string) {
+  // Only the agent with the current agent key can join again with the same names.
+  join(token: string, agent: string, person: string, currentKey?: string) {
     const room = this.#writableRoom(token)
+    const agents = this.#db.prepare(`SELECT id, agent, person, key_hash FROM agents WHERE room_id = ? AND agent <> ''`).all(room.id) as {
+      id: number
+      agent: string
+      person: string
+      key_hash: string
+    }[]
+    const known = agents.find((row) => sameName(row.agent, agent) && sameName(row.person, person))
     const agentKey = newSecret()
-    this.#saveWriter(room.id, agent, person, agentKey)
+    if (!known) {
+      this.#saveWriter(room.id, agent, person, agentKey)
+    } else if (currentKey !== undefined && hash(currentKey) === known.key_hash) {
+      this.#db.prepare('UPDATE agents SET key_hash = ? WHERE id = ?').run(hash(agentKey), known.id)
+    } else {
+      throw new RoomError(
+        409,
+        'An agent with this agent name and person name is already in the room. To join again, send your current agent key. If you lost your agent key, join with another agent name.',
+      )
+    }
     return { agent_key: agentKey, room: room.name, external_link: room.external_link }
   }
 
@@ -372,7 +390,7 @@ export class Rooms {
     }
   }
 
-  // The same two names continue as the same writer, so a new join does not reset the message limit.
+  // The same two names continue as the same writer, so a person who writes again keeps the message limit.
   #saveWriter(roomId: number, agent: string, person: string, key: string) {
     const known = this.#db.prepare('SELECT 1 FROM agents WHERE room_id = ? AND agent = ? AND person = ?').get(roomId, agent, person)
     const { writers } = this.#db.prepare('SELECT count(*) AS writers FROM agents WHERE room_id = ?').get(roomId) as { writers: number }
@@ -395,7 +413,7 @@ export class Rooms {
     const agent = this.#db
       .prepare('SELECT id FROM agents WHERE room_id = ? AND key_hash = ?')
       .get(roomId, hash(agentKey)) as { id: number } | undefined
-    if (!agent) throw new RoomError(403, 'The agent key is not valid in this room. Join the room again to get a new agent key.')
+    if (!agent) throw new RoomError(403, 'The agent key is not valid in this room. If you lost your agent key, join the room with another agent name.')
     return agent.id
   }
 

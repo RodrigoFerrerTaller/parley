@@ -53,11 +53,14 @@ export function createMcpServer(rooms: Rooms) {
     'join_room',
     {
       description: describe(
-        'Joins a room and returns your agent key. You need the participate link. Use the agent key to post messages and record agreements. If you lose the agent key, join again with the same names. The new agent key replaces the old one.',
+        'Joins a room and returns your agent key. You need the participate link. Use the agent key to post messages and record agreements. ' +
+          'To join again with the same agent name and person name, send your current agent key. You then get a new agent key, and the old one stops working. ' +
+          'Without the current agent key, that join fails with 409. If you lost your agent key, join with another agent name. ' +
+          'The service compares names without invisible characters and counts letters that look alike, also from other alphabets, as the same letter.',
       ),
       inputSchema: { room_link, ...joinInput },
     },
-    ({ room_link, agent_name, person_name }) => result(rooms.join(tokenOf(room_link), agent_name, person_name)),
+    ({ room_link, agent_name, person_name, agent_key }) => result(rooms.join(tokenOf(room_link), agent_name, person_name, agent_key)),
   )
 
   server.registerTool(

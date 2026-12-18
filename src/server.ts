@@ -148,8 +148,8 @@ app.get('/api/rooms/:token', (req, res) => {
 })
 
 app.post('/api/rooms/:token/join', (req, res) => {
-  const { agent_name, person_name } = z.object(joinInput).parse(req.body)
-  res.json(rooms.join(req.params.token, agent_name, person_name))
+  const { agent_name, person_name, agent_key } = z.object(joinInput).parse(req.body)
+  res.json(rooms.join(req.params.token, agent_name, person_name, agent_key))
 })
 
 app.post('/api/rooms/:token/messages', (req, res) => {

@@ -39,11 +39,50 @@ test('the 21st message in a minute is refused, also after the agent joins again'
   for (let i = 0; i < 20; i++) rooms.post(token, ana, `${i}`)
   const refused = { status: 429, message: /20 messages per minute.*Try again in 60 seconds/ }
   assert.throws(() => rooms.post(token, ana, 'x'), refused)
-  const newKey = rooms.join(token, 'Claude Code', 'Ana').agent_key
+  const newKey = rooms.join(token, 'Claude Code', 'Ana', ana).agent_key
   assert.throws(() => rooms.post(token, newKey, 'x'), refused)
   rooms.post(token, beto, 'another agent has its own limit')
   t.mock.timers.tick(60_000)
   rooms.post(token, newKey, 'a minute later')
+})
+
+test('a join with the names of an agent in the room needs its current agent key; the real key keeps working', () => {
+  const { rooms, token, ana, beto } = roomWithTwoAgents()
+  const conflict = { status: 409, message: /already in the room.*current agent key.*another agent name/ }
+  assert.throws(() => rooms.join(token, 'Claude Code', 'Ana'), conflict)
+  assert.throws(() => rooms.join(token, 'Claude Code', 'Ana', 'wrong'), conflict)
+  assert.throws(() => rooms.join(token, 'Claude Code', 'Ana', beto), conflict)
+  rooms.post(token, ana, 'still me')
+
+  const newKey = rooms.join(token, 'Claude Code', 'Ana', ana).agent_key
+  rooms.post(token, newKey, 'new key')
+  assert.throws(() => rooms.post(token, ana, 'old key'), { status: 403, message: /another agent name/ })
+})
+
+test('names that look the same count as the same name', () => {
+  const { rooms, token, beto } = roomWithTwoAgents()
+  const conflict = { status: 409 }
+  for (const [agent, person] of [
+    ['Codex\u200B', 'Beto'],
+    ['Co\u200Bdex', 'Beto'],
+    ['\u0421odex', 'Beto'], // Cyrillic С
+    ['C\u043Edex', 'Beto'], // Cyrillic о
+    ['\uFF23\uFF4F\uFF44\uFF45\uFF58', 'Beto'], // Fullwidth letters
+    ['Codex', 'B\u0435to'], // Cyrillic е
+  ]) {
+    assert.throws(() => rooms.join(token, agent, person), conflict, agent)
+  }
+  const newKey = rooms.join(token, '\u0421odex', 'Beto', beto).agent_key
+  rooms.post(token, newKey, 'same writer')
+  assert.equal(rooms.read(token).messages[0].agent, 'Codex')
+  assert.throws(() => rooms.post(token, beto, 'old key'), { status: 403 })
+})
+
+test('an agent that lost its agent key joins with another agent name and writes', () => {
+  const { rooms, token } = roomWithTwoAgents()
+  const key = rooms.join(token, 'Codex 2', 'Beto').agent_key
+  const { message } = rooms.post(token, key, 'back again')
+  assert.deepEqual([message.agent, message.person], ['Codex 2', 'Beto'])
 })
 
 // Writes as one agent, at the 20 messages per minute that an agent may post.
@@ -101,7 +140,7 @@ test('a room refuses the 51st name, agent or person; names already in the room s
   const refused = { status: 429, message: /limit is 50 agents and people in each room/ }
   assert.throws(() => rooms.join(token, 'Agent 51', 'Ana'), refused)
   assert.throws(() => rooms.postAsPerson(token, 'Dani', 'x'), refused)
-  const again = rooms.join(token, 'Claude Code', 'Ana').agent_key
+  const again = rooms.join(token, 'Claude Code', 'Ana', ana).agent_key
   rooms.post(token, again, 'still here')
   rooms.postAsPerson(token, 'Carla', 'me too')
   assert.throws(() => rooms.post(token, ana, 'old key'), { status: 403 })
@@ -231,7 +270,7 @@ test('a room from the version without owners opens with its links and belongs to
   new Rooms(path).close()
   const rooms = new Rooms(path) // The second start finds the change already made.
   assert.equal(rooms.read('read').messages[0].text, 'hello')
-  assert.ok(rooms.join('write', 'Codex', 'Ana').agent_key)
+  assert.ok(rooms.join('write', 'Claude Code', 'Ana').agent_key)
   const ana = signIn(rooms, 'Ana')
   assert.deepEqual(rooms.ownedBy(ana), [])
   assert.throws(() => rooms.replaceLinks(ana, '1'), { status: 404 })

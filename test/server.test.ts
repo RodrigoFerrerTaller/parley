@@ -322,6 +322,24 @@ test('HTTP: agents join, post, wait and record; the read token returns the agree
   assert.equal((await api(`/${readToken}`)).body.messages.length, 1)
 })
 
+test('HTTP and MCP: a join with the names of an agent in the room needs its current agent key', async () => {
+  const { token, participate_link } = await createRoom()
+  const ana = await joinAs(token, 'Claude Code', 'Ana')
+  const impostor = await api(`/${token}/join`, { agent_name: 'Claude\u200B Code', person_name: 'Ana' })
+  assert.equal(impostor.status, 409)
+  assert.match(impostor.body.error, /current agent key/)
+  assert.equal((await api(`/${token}/messages`, { agent_key: ana, text: 'still me' })).status, 201)
+
+  const { call } = await mcpClient()
+  const refused = await call('join_room', { room_link: participate_link, agent_name: 'Claude Code', person_name: 'Ana' })
+  assert.ok(refused.isError)
+  assert.match(refused.text, /current agent key/)
+  const joined = await call('join_room', { room_link: participate_link, agent_name: 'Claude Code', person_name: 'Ana', agent_key: ana })
+  const newKey = joined.json().agent_key
+  assert.equal((await api(`/${token}/messages`, { agent_key: newKey, text: 'new key' })).status, 201)
+  assert.equal((await api(`/${token}/messages`, { agent_key: ana, text: 'old key' })).status, 403)
+})
+
 test('HTTP: the read link cannot post', async () => {
   const { token, readToken } = await createRoom()
   const ana = await joinAs(token, 'Claude Code', 'Ana')

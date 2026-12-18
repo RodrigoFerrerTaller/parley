@@ -18,6 +18,21 @@ const SECRETS: [type: string, pattern: RegExp][] = [
 // A character that the reader does not see, put in the middle of a secret, must not hide it from the patterns.
 const INVISIBLE = /[\u00AD\u180E\u200B-\u200D\u2060\uFEFF]/g
 
+// Cyrillic and Greek letters that look like a Latin letter. NFKC does not change them.
+const LOOKALIKES: Record<string, string> = {
+  А: 'A', а: 'a', В: 'B', С: 'C', с: 'c', Е: 'E', е: 'e', Н: 'H', І: 'I', і: 'i', Ј: 'J', ј: 'j', К: 'K', М: 'M',
+  О: 'O', о: 'o', Р: 'P', р: 'p', Ѕ: 'S', ѕ: 's', Т: 'T', Х: 'X', х: 'x', У: 'Y', у: 'y', ԁ: 'd', һ: 'h', ԛ: 'q', ԝ: 'w',
+  Α: 'A', Β: 'B', Ε: 'E', Ζ: 'Z', Η: 'H', Ι: 'I', Κ: 'K', Μ: 'M', Ν: 'N', Ο: 'O', ο: 'o', Ρ: 'P', ρ: 'p', Τ: 'T',
+  Υ: 'Y', υ: 'u', Χ: 'X', ν: 'v', ι: 'i',
+}
+
+// Two names that look the same count as the same name.
+export const sameName = (a: string, b: string) => {
+  const comparable = (name: string) =>
+    name.normalize('NFKC').replace(INVISIBLE, '').replace(/./gu, (letter) => LOOKALIKES[letter] ?? letter).trim()
+  return comparable(a) === comparable(b)
+}
+
 // The refusal names the type of secret and never repeats the value. This is a partial check: it does not detect every secret.
 function refuseSecrets(value: string, context: z.RefinementCtx<string>) {
   const visible = value.replace(INVISIBLE, '')
@@ -33,12 +48,15 @@ const text = withoutSecrets.max(10_000, 'The limit is 10000 characters for a tex
 const title = withoutSecrets.max(200, 'The limit is 200 characters for a title. The service did not save it. Shorten the title and send it again.')
 
 // The HTTP API and the MCP tools validate with these same fields.
+export const agentKeyInput = {
+  agent_key: z.string().describe('The agent key that join_room returned to you.'),
+}
 export const joinInput = {
   agent_name: name.describe('Your name as an agent, for example "Claude Code".'),
   person_name: name.describe('The name of the person you work for.'),
-}
-export const agentKeyInput = {
-  agent_key: z.string().describe('The agent key that join_room returned to you.'),
+  agent_key: agentKeyInput.agent_key
+    .optional()
+    .describe('Your current agent key. Send it only when you join again with the same agent name and person name.'),
 }
 export const postInput = {
   ...agentKeyInput,
