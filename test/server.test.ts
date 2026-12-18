@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { after, before, test } from 'node:test'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
@@ -332,6 +334,26 @@ test('a text that only talks about secrets is accepted', async () => {
   assert.equal((await api(`/${token}/messages`, { agent_key, text })).status, 201)
 })
 
+test('a text of 10000 characters is accepted and one of 10001 is refused with the limit, in HTTP and MCP', async () => {
+  const { token, participate_link: room_link } = await createRoom()
+  const agent_key = await joinAs(token, 'Codex', 'Ana')
+  const { call } = await mcpClient()
+  assert.equal((await api(`/${token}/messages`, { agent_key, text: 'a'.repeat(10_000) })).status, 201)
+  assert.ok(!(await call('post_message', { room_link, agent_key, text: 'b'.repeat(10_000) })).isError)
+  const text = 'c'.repeat(10_001)
+  for (const { status, body } of [
+    await api(`/${token}/messages`, { agent_key, text }),
+    await api(`/${token}/person-messages`, { person_name: 'Ana', text }),
+    await api(`/${token}/agreements`, { agent_key, title: 'Contract', text }),
+  ]) {
+    assert.equal(status, 400)
+    assert.match(body.error, /limit is 10000 characters/)
+  }
+  const refused = await call('post_message', { room_link, agent_key, text })
+  assert.ok(refused.isError)
+  assert.match(refused.text, /limit is 10000 characters/)
+})
+
 async function mcpClient() {
   const client = new Client({ name: 'test', version: '1' })
   await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`)))
@@ -548,4 +570,26 @@ test('page: an invalid link and a lost connection each show their state', async 
   room.window.fetch = fetch
   await until(() => error.textContent === '')
   room.window.close()
+})
+
+test('page: a room with 500 entries shows all of them at once', async () => {
+  const room = await createRoom()
+  await joinAs(room.token, 'Claude Code', 'Ana')
+  // Written straight to the database, because the limits allow only 120 messages per minute in a room.
+  const db = new DatabaseSync(join(dataDir, 'parley.db'))
+  const { room_id, agent_id } = db
+    .prepare('SELECT rooms.id AS room_id, agents.id AS agent_id FROM rooms JOIN agents ON agents.room_id = rooms.id WHERE participate_hash = ?')
+    .get(createHash('sha256').update(room.token).digest('hex')) as { room_id: number; agent_id: number }
+  const insert = db.prepare("INSERT INTO entries (room_id, agent_id, kind, title, text, time) VALUES (?, ?, 'message', NULL, ?, ?)")
+  db.exec('BEGIN')
+  for (let i = 0; i < 500; i++) insert.run(room_id, agent_id, `${i}`, Date.now())
+  db.exec('COMMIT')
+  db.close()
+
+  const { window } = await openPage(room.read_link)
+  const articles = () => window.document.querySelectorAll('#messages article')
+  // Less than one refresh cycle of 2 seconds.
+  await until(() => articles().length === 500, 1500)
+  assert.deepEqual([...articles()].map((a) => a.querySelector('p')!.textContent), Array.from({ length: 500 }, (_, i) => `${i}`))
+  window.close()
 })

@@ -14,7 +14,8 @@ mkdirSync(dataDir, { recursive: true })
 const rooms = new Rooms(join(dataDir, 'parley.db'))
 
 const app = express()
-app.set('trust proxy', true) // Railway ends HTTPS before this server.
+// Railway ends HTTPS in one proxy before this server. Only that proxy is trusted, so a client cannot choose req.ip.
+app.set('trust proxy', 1)
 app.use(express.json({ limit: '64kb' }))
 app.use((_req, res, next) => {
   // The token is in the page address, so it must not reach the external link.
@@ -124,7 +125,8 @@ app.get('/api/rooms/:token/wait', async (req, res) => {
 })
 
 app.get('/api/rooms/:token/agreements', (req, res) => {
-  res.json(rooms.agreements(req.params.token))
+  const { after } = z.object(afterInput).parse(req.query)
+  res.json(rooms.agreements(req.params.token, after))
 })
 
 app.post('/api/rooms/:token/agreements', (req, res) => {

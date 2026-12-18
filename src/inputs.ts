@@ -17,7 +17,7 @@ const withoutSecrets = z.string().trim().min(1).superRefine((value, context) => 
   }
 })
 const name = withoutSecrets.max(80)
-const text = withoutSecrets
+const text = withoutSecrets.max(10_000, 'The limit is 10000 characters for a text. The service did not save it. Shorten the text and send it again.')
 
 // The HTTP API and the MCP tools validate with these same fields.
 export const joinInput = {

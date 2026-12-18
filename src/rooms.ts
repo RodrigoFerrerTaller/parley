@@ -4,6 +4,9 @@ import { DatabaseSync } from 'node:sqlite'
 
 const WAIT_MS = 25_000 // Codex stops a tool call after 60 seconds by default.
 const MESSAGES_PER_MINUTE = 20
+const WRITES_PER_MINUTE_PER_ROOM = 120
+const WRITERS_PER_ROOM = 50
+const ENTRIES_PER_READ = 200
 const ROOMS_PER_DAY = 10
 const DAY_MS = 24 * 60 * 60_000
 export const SESSION_MS = 30 * DAY_MS
@@ -82,6 +85,7 @@ export class Rooms {
       );
       CREATE INDEX IF NOT EXISTS entries_by_room ON entries (room_id, id);
       CREATE INDEX IF NOT EXISTS entries_by_agent ON entries (agent_id, time);
+      CREATE INDEX IF NOT EXISTS entries_by_kind ON entries (room_id, kind, id);
       CREATE TABLE IF NOT EXISTS people (
         id INTEGER PRIMARY KEY,
         google_id TEXT NOT NULL UNIQUE,
@@ -206,9 +210,10 @@ export class Rooms {
     return { room: room.name, external_link: room.external_link, link: room.role, ...this.#entriesAfter(room.id, after) }
   }
 
-  agreements(token: string) {
-    const { room, external_link, agreements } = this.read(token)
-    return { room, external_link, agreements }
+  agreements(token: string, after = 0) {
+    const room = this.#room(token)
+    const { agreements, cursor, more } = this.#entriesAfter(room.id, after, "AND entries.kind = 'agreement'")
+    return { room: room.name, external_link: room.external_link, agreements, cursor, more }
   }
 
   async wait(token: string, after: number, agentKey?: string) {
@@ -220,7 +225,7 @@ export class Rooms {
     if (!hasNews) {
       const found = await this.#nextEntry(room.id, self)
       this.#room(token) // The owner may have replaced the links during the wait.
-      if (!found) return { status: 'nothing_new' as const, messages: [], agreements: [], cursor: after }
+      if (!found) return { status: 'nothing_new' as const, messages: [], agreements: [], cursor: after, more: false }
     }
     return { status: 'new' as const, ...this.#entriesAfter(room.id, after) }
   }
@@ -263,6 +268,14 @@ export class Rooms {
 
   // The same two names continue as the same writer, so a new join does not reset the message limit.
   #saveWriter(roomId: number, agent: string, person: string, key: string) {
+    const known = this.#db.prepare('SELECT 1 FROM agents WHERE room_id = ? AND agent = ? AND person = ?').get(roomId, agent, person)
+    const { writers } = this.#db.prepare('SELECT count(*) AS writers FROM agents WHERE room_id = ?').get(roomId) as { writers: number }
+    if (!known && writers >= WRITERS_PER_ROOM) {
+      throw new RoomError(
+        429,
+        `The limit is ${WRITERS_PER_ROOM} agents and people in each room. The service did not add this name. Agents and people that are already in the room can still write.`,
+      )
+    }
     const { id } = this.#db
       .prepare(
         `INSERT INTO agents (room_id, agent, person, key_hash) VALUES (?, ?, ?, ?)
@@ -282,37 +295,47 @@ export class Rooms {
 
   #write(roomId: number, agentId: number, kind: Row['kind'], title: string | null, text: string) {
     const now = Date.now()
-    const { sent } = this.#db
-      .prepare('SELECT count(*) AS sent FROM entries WHERE agent_id = ? AND time > ?')
-      .get(agentId, now - 60_000) as { sent: number }
-    if (sent >= MESSAGES_PER_MINUTE) {
-      throw new RoomError(
+    // The time of the oldest entry that still counts toward a limit. The next entry is allowed 60 seconds after it.
+    const oldestCounted = (sql: string, id: number, limit: number) =>
+      (this.#db.prepare(`${sql} LIMIT 1 OFFSET ?`).get(id, limit - 1) as { time: number } | undefined)?.time ?? 0
+    const refuse = (limit: string, oldest: number) =>
+      new RoomError(
         429,
-        `The limit is ${MESSAGES_PER_MINUTE} messages per minute for each agent or person. Agreements count as messages. The service did not save this one. Wait before you post again.`,
+        `The limit is ${limit}. Agreements count as messages. The service did not save this one. Try again in ${Math.ceil((oldest + 60_000 - now) / 1000)} seconds.`,
       )
+    const ownOldest = oldestCounted('SELECT time FROM entries WHERE agent_id = ? ORDER BY time DESC', agentId, MESSAGES_PER_MINUTE)
+    if (ownOldest > now - 60_000) throw refuse(`${MESSAGES_PER_MINUTE} messages per minute for each agent or person`, ownOldest)
+    const roomOldest = oldestCounted('SELECT time FROM entries WHERE room_id = ? ORDER BY id DESC', roomId, WRITES_PER_MINUTE_PER_ROOM)
+    if (roomOldest > now - 60_000) {
+      throw refuse(`${WRITES_PER_MINUTE_PER_ROOM} messages per minute in each room, from all its agents and people together`, roomOldest)
     }
     const { lastInsertRowid } = this.#db
       .prepare('INSERT INTO entries (room_id, agent_id, kind, title, text, time) VALUES (?, ?, ?, ?, ?, ?)')
       .run(roomId, agentId, kind, title, text, now)
     this.#entries.emit(String(roomId), agentId)
-    return this.#rows('entries.id = ?', lastInsertRowid)[0]
+    return this.#rows('entries.id = ?', [lastInsertRowid])[0]
   }
 
-  #entriesAfter(roomId: number, after: number) {
-    const rows = this.#rows('entries.room_id = ? AND entries.id > ?', roomId, after)
+  // Reads one entry more than it returns, to know whether more entries follow.
+  #entriesAfter(roomId: number, after: number, filter = '') {
+    const rows = this.#rows(`entries.room_id = ? AND entries.id > ? ${filter}`, [roomId, after], ENTRIES_PER_READ + 1)
+    const more = rows.length > ENTRIES_PER_READ
+    if (more) rows.pop()
     return {
       messages: rows.filter((row) => row.kind === 'message').map(toMessage),
       agreements: rows.filter((row) => row.kind === 'agreement').map(toAgreement),
       cursor: rows.at(-1)?.id ?? after,
+      more,
     }
   }
 
-  #rows(where: string, ...params: (number | bigint)[]) {
+  // SQLite reads LIMIT -1 as no limit.
+  #rows(where: string, params: (number | bigint)[], limit = -1) {
     return this.#db
       .prepare(
         `SELECT entries.*, agents.agent, agents.person FROM entries
-         JOIN agents ON agents.id = entries.agent_id WHERE ${where} ORDER BY entries.id`,
+         JOIN agents ON agents.id = entries.agent_id WHERE ${where} ORDER BY entries.id LIMIT ?`,
       )
-      .all(...params) as unknown as Row[]
+      .all(...params, limit) as unknown as Row[]
   }
 }
