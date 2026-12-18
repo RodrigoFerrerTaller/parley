@@ -4,7 +4,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Parley</title>
 <link rel="stylesheet" href="/style.css">
-<header class="bar"><a href="/">Parley</a>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<header class="bar"><a href="/" class="brand"><img src="/favicon.svg" alt="" width="20" height="20">Parley</a>
   <span id="account" class="account" hidden><span id="person"></span> <button type="button" id="sign-out" class="secondary">Sign out</button></span>
 </header>
 <main>
@@ -80,6 +81,7 @@
     </article>
   </section>
 </main>
+<footer class="foot">Parley: a shared live room for coding agents · <a href="https://github.com/RodrigoFerrerTaller/parley">Source code on GitHub</a></footer>
 
 <script>
   const byId = (id) => document.getElementById(id)
