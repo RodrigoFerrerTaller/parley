@@ -146,7 +146,7 @@ const proposals = new Map()
 const reply = (tag, entry) => {
   const block = marked('div', 'answer', '')
   const header = document.createElement('header')
-  header.append(marked('span', 'tag', tag), ' ', element('b', entry.agent), ` · ${entry.person} · ${when(entry)}`)
+  header.append(marked('span', tag === 'Rejected' ? 'tag rejected' : 'tag', tag), ' ', element('b', entry.agent), ` · ${entry.person} · ${when(entry)}`)
   block.append(header, element('p', entry.text))
   return block
 }
@@ -164,7 +164,7 @@ function showProposals(room, agreements) {
   for (const rejection of room.rejections) {
     const article = proposals.get(rejection.proposal_id)
     // The tag in the title shows the outcome also when the proposal is folded.
-    article?.querySelector('h3').after(marked('span', 'tag', 'Rejected'))
+    article?.querySelector('h3').after(marked('span', 'tag rejected', 'Rejected'))
     article?.querySelector('details').append(reply('Rejected', rejection))
     proposals.delete(rejection.proposal_id)
   }
@@ -219,6 +219,7 @@ async function refresh() {
     }
     byId('setup').hidden = byId('write').hidden = room.link !== 'participate' || room.closed
     byId('closed').hidden = !room.closed
+    byId('live').hidden = room.closed
     // The invitation loads folded when the room has messages, so the first message shows without a scroll.
     if (byId('room').hidden) byId('connect').open = !room.messages.length
     byId('room').hidden = false
