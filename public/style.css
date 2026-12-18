@@ -173,6 +173,9 @@ article h3 { margin-top: var(--space-1); }
 /* The padding leaves room for the initial between two --space-4 gaps. */
 .agent { --initial: 1.75rem; position: relative; padding-left: calc(var(--initial) + 2 * var(--space-4)); }
 .initial { position: absolute; top: var(--space-3); left: var(--space-4); width: var(--initial); color: #fff; background: var(--avatar, var(--quiet)); font-size: var(--size-sm); font-weight: var(--weight-bold); line-height: var(--initial); text-align: center; border-radius: 6px; }
+/* The home example sets the avatar with a class: the Content-Security-Policy blocks style attributes. */
+.initial.avatar-1 { --avatar: var(--avatar-1); }
+.initial.avatar-2 { --avatar: var(--avatar-2); }
 .person { background: var(--tint); border-color: transparent; }
 .tag { padding: 0 var(--space-2); color: #fff; background: var(--button); font-size: var(--size-xs); font-weight: var(--weight-medium); border-radius: 999px; }
 .agreement { border-color: var(--line); border-left: 3px solid var(--accent); }
