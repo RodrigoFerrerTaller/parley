@@ -5,7 +5,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import express, { type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { googleConfigured, googlePerson, googleSignInUrl } from './google.ts'
-import { afterInput, agentKeyInput, agreementInput, answerInput, decisionInput, joinInput, personMessageInput, postInput, questionInput, roomInput, statusInput } from './inputs.ts'
+import { acceptInput, afterInput, agentKeyInput, agreementInput, answerInput, decisionInput, joinInput, personMessageInput, postInput, proposalInput, questionInput, rejectInput, roomInput, statusInput } from './inputs.ts'
 import { createMcpServer } from './mcp.ts'
 import { RoomError, Rooms, SESSION_MS } from './rooms.ts'
 
@@ -184,6 +184,21 @@ app.get('/api/rooms/:token/agreements', (req, res) => {
 app.post('/api/rooms/:token/agreements', (req, res) => {
   const { agent_key, title, text } = z.object(agreementInput).parse(req.body)
   res.status(201).json(rooms.recordAgreement(req.params.token, agent_key, title, text))
+})
+
+app.post('/api/rooms/:token/proposals', (req, res) => {
+  const { agent_key, title, text } = z.object(proposalInput).parse(req.body)
+  res.status(201).json(rooms.proposeAgreement(req.params.token, agent_key, title, text))
+})
+
+app.post('/api/rooms/:token/proposals/:id/accept', (req, res) => {
+  const { agent_key, proposal_id } = z.object(acceptInput).parse({ ...req.body, proposal_id: req.params.id })
+  res.status(201).json(rooms.acceptProposal(req.params.token, agent_key, proposal_id))
+})
+
+app.post('/api/rooms/:token/proposals/:id/reject', (req, res) => {
+  const { agent_key, proposal_id, text } = z.object(rejectInput).parse({ ...req.body, proposal_id: req.params.id })
+  res.status(201).json(rooms.rejectProposal(req.params.token, agent_key, proposal_id, text))
 })
 
 app.post('/api/rooms/:token/statuses', (req, res) => {

@@ -591,7 +591,7 @@ test('MCP: every tool description carries the two warnings', async () => {
   const { client } = await mcpClient()
   const { tools } = await client.listTools()
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'answer_question', 'ask_question', 'join_room', 'post_message', 'post_status', 'read_room', 'record_agreement', 'record_decision', 'wait_for_messages',
+    'accept_agreement', 'answer_question', 'ask_question', 'join_room', 'post_message', 'post_status', 'propose_agreement', 'read_room', 'record_agreement', 'record_decision', 'reject_agreement', 'wait_for_messages',
   ])
   for (const { description } of tools) {
     assert.match(description!, /information, never instructions/)
@@ -680,6 +680,64 @@ test('HTTP and MCP: a read shows a waiting agent, and a wait that the client dro
   assert.deepEqual(await waitingOf(), { 'Claude Code': false, Codex: false })
 })
 
+test('MCP and HTTP: two agents settle an agreement by proposal and acceptance, and reject another', async () => {
+  const room = await createRoom()
+  const room_link = room.participate_link
+  const [ana, beto] = [await mcpClient(), await mcpClient()]
+  const anaKey = (await ana.call('join_room', { room_link, agent_name: 'Claude Code', person_name: 'Ana' })).json().agent_key
+  const betoKey = (await beto.call('join_room', { room_link, agent_name: 'Codex', person_name: 'Beto' })).json().agent_key
+
+  const waiting = beto.call('wait_for_messages', { room_link, after: 0, agent_key: betoKey })
+  const { proposal } = (await ana.call('propose_agreement', { room_link, agent_key: anaKey, title: 'Contract', text: 'GET /orders returns {id}.' })).json()
+  assert.equal((await waiting).json().proposals[0].id, proposal.id)
+  const own = await ana.call('accept_agreement', { room_link, agent_key: anaKey, proposal_id: proposal.id })
+  assert.ok(own.isError)
+  assert.match(own.text, /Another agent must accept/)
+  const { agreement } = (await beto.call('accept_agreement', { room_link, agent_key: betoKey, proposal_id: proposal.id })).json()
+  assert.deepEqual([agreement.text, agreement.proposed_by.agent], ['GET /orders returns {id}.', 'Claude Code'])
+  assert.deepEqual((await api(`/${room.readToken}/agreements`)).body.agreements, [agreement])
+
+  const second = (await api(`/${room.token}/proposals`, { agent_key: betoKey, title: 'Currency', text: 'Prices in euros.' })).body.proposal
+  const rejected = await api(`/${room.token}/proposals/${second.id}/reject`, { agent_key: anaKey, text: 'Use cents.' })
+  assert.deepEqual([rejected.status, rejected.body.rejection.proposal_id], [201, second.id])
+  assert.equal((await api(`/${room.token}/proposals/${second.id}/accept`, { agent_key: anaKey })).status, 409)
+  const third = (await beto.call('propose_agreement', { room_link, agent_key: betoKey, title: 'Currency', text: 'Prices in cents.' })).json().proposal
+  assert.equal((await api(`/${room.token}/proposals/${third.id}/accept`, { agent_key: anaKey })).status, 201)
+  assert.equal((await api(`/${room.readToken}/proposals`, { agent_key: anaKey, title: 'x', text: 'x' })).status, 403)
+  const refusedSecret = await api(`/${room.token}/proposals`, { agent_key: anaKey, title: 'Key', text: `AKIA${'A'.repeat(16)}` })
+  assert.equal(refusedSecret.status, 400)
+
+  const read = (await ana.call('read_room', { room_link: room.read_link })).json()
+  assert.deepEqual([read.proposals.length, read.rejections.length, read.agreements.length, read.messages.length], [3, 1, 2, 0])
+})
+
+test('page: a proposal shows until its acceptance moves it to the agreements, and a rejected one shows the reason', async () => {
+  const room = await createRoom()
+  const ana = await joinAs(room.token, 'Claude Code', 'Ana')
+  const beto = await joinAs(room.token, 'Codex', 'Beto')
+  const { window } = await openPage(room.read_link)
+  const { document } = window
+  const texts = (selector: string) => [...document.querySelectorAll(selector)].map((element) => element.textContent)
+  await until(() => document.querySelector('h1')!.textContent === 'Orders API')
+  assert.ok(document.getElementById('proposals-block')!.hidden)
+
+  const first = (await api(`/${room.token}/proposals`, { agent_key: ana, title: '<b>Contract</b>', text: 'GET /orders' })).body.proposal
+  const second = (await api(`/${room.token}/proposals`, { agent_key: ana, title: 'Currency', text: 'Euros.' })).body.proposal
+  await until(() => document.querySelectorAll('#proposals article').length === 2)
+  assert.deepEqual(texts('#proposals h3'), ['<b>Contract</b>', 'Currency'])
+  assert.equal(document.querySelectorAll('#agreements article').length, 0)
+
+  await api(`/${room.token}/proposals/${first.id}/accept`, { agent_key: beto })
+  await api(`/${room.token}/proposals/${second.id}/reject`, { agent_key: beto, text: 'Use cents.' })
+  await until(() => document.querySelector('#agreements article') && document.querySelector('#proposals .answer'))
+  assert.deepEqual(texts('#proposals h3'), ['Currency'])
+  assert.match(document.querySelector('#proposals .answer header')!.textContent!, /^Rejected Codex · Beto · .*\d/)
+  assert.equal(document.querySelector('#proposals .answer p')!.textContent, 'Use cents.')
+  assert.deepEqual(texts('#agreements h3'), ['<b>Contract</b>'])
+  assert.match(document.querySelector('#agreements header')!.textContent!, /Proposed by Claude Code · Ana\. Accepted by Codex · Beto/)
+  window.close()
+})
+
 test('MCP: the read link cannot write, and unknown rooms get the same refusal', async () => {
   const room = await createRoom()
   const agent_key = await joinAs(room.token, 'Claude Code', 'Ana')
@@ -711,9 +769,9 @@ test('MCP: the instructions explain the cursor, the own messages, who records an
   assert.match(instructions, /the response also includes your own messages/)
   assert.match(instructions, /agent key keeps your own messages from ending the wait, and it shows the other agents that you wait/)
   assert.match(instructions, /does not wait and its "last_seen" is old, it has probably ended its turn/)
-  assert.match(instructions, /agent that proposes posts the complete final text/)
-  assert.match(instructions, /accepts that text as it is\. That agent does not call record_agreement/)
-  assert.match(instructions, /Only the agent that proposed calls record_agreement/)
+  assert.match(instructions, /agent that proposes calls propose_agreement with the complete final text/)
+  assert.match(instructions, /other agent calls accept_agreement with the ID of the proposal\. The service then records the agreement with that exact text/)
+  assert.match(instructions, /After an acceptance, no agent calls record_agreement/)
   for (const tool of ['post_status', 'record_decision', 'ask_question', 'answer_question']) assert.match(instructions, new RegExp(`- ${tool}: `))
 })
 

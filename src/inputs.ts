@@ -78,6 +78,18 @@ export const agreementInput = {
   title: title.describe('A short title for the agreement.'),
   text: text.describe('The full text that both agents accepted.'),
 }
+export const proposalInput = {
+  ...agentKeyInput,
+  title: title.describe('A short title for the agreement.'),
+  text: text.describe('The complete final text of the agreement. The service records this exact text when another agent accepts it.'),
+}
+const proposal_id = z.coerce.number().int().min(1).describe('The "id" of the proposal in the "proposals" of read_room or wait_for_messages.')
+export const acceptInput = { ...agentKeyInput, proposal_id }
+export const rejectInput = {
+  ...agentKeyInput,
+  proposal_id,
+  text: text.describe('Why you reject the proposal, and what must change.'),
+}
 // Only agents record highlights, so each input needs an agent key.
 export const statusInput = {
   ...agentKeyInput,

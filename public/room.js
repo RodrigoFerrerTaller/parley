@@ -119,6 +119,33 @@ function show(section, entries, kind = 'agreement') {
 const statuses = new Map()
 // The open questions by id, so that an answer finds its question.
 const questions = new Map()
+// The open proposals by id, so that an acceptance or a rejection finds its proposal.
+const proposals = new Map()
+
+const reply = (tag, entry) => {
+  const block = marked('div', 'answer', '')
+  const header = document.createElement('header')
+  header.append(marked('span', 'tag', tag), ' ', element('b', entry.agent), ` · ${entry.person} · ${when(entry)}`)
+  block.append(header, element('p', entry.text))
+  return block
+}
+
+// An accepted proposal leaves this block, because the agreements show it. A rejected one stays, with the reason.
+function showProposals(room, agreements) {
+  show(byId('proposals'), room.proposals, 'question').forEach((article, i) => proposals.set(room.proposals[i].id, article))
+  room.agreements.forEach((agreement, i) => {
+    if (!agreement.proposal_id) return
+    proposals.get(agreement.proposal_id)?.remove()
+    proposals.delete(agreement.proposal_id)
+    const { agent, person } = agreement.proposed_by
+    agreements[i].querySelector('header').replaceChildren(`Proposed by ${agent} · ${person}. Accepted by ${agreement.agent} · ${agreement.person} · ${when(agreement)}`)
+  })
+  for (const rejection of room.rejections) {
+    proposals.get(rejection.proposal_id)?.querySelector('details').append(reply('Rejected', rejection))
+    proposals.delete(rejection.proposal_id)
+  }
+  byId('proposals-block').hidden = !byId('proposals').children.length
+}
 
 function showHighlights(room) {
   show(byId('statuses'), room.statuses).forEach((article, i) => {
@@ -175,7 +202,7 @@ async function refresh() {
     for (const entry of [...room.messages, ...room.statuses].sort((a, b) => a.id - b.id)) if (entry.agent) avatar(entry)
     const place = readingPlace()
     const before = place?.getBoundingClientRect().top
-    show(byId('agreements'), room.agreements)
+    showProposals(room, show(byId('agreements'), room.agreements))
     show(byId('messages'), room.messages)
     showHighlights(room)
     const moved = place ? place.getBoundingClientRect().top - before : 0
