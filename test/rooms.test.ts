@@ -521,3 +521,49 @@ test('the service refuses an open wait over its total limit, in any room', async
   gone.abort()
   await Promise.all(waits)
 })
+
+test('a summary gives the state of a room without its messages, and a cursor to wait from', async () => {
+  const { rooms, token, readToken, ana, beto } = roomWithTwoAgents()
+  assert.deepEqual(rooms.summary(readToken), {
+    room: 'Orders API', external_link: null, link: 'read', closed: false, cursor: 0, messages: 0,
+    agreements: [], open_proposals: [], open_questions: [], statuses: [], decisions: [], agents: rooms.read(token).agents,
+  })
+  rooms.post(token, ana, 'hello')
+  rooms.postAsPerson(token, 'Ana', 'Use cents.')
+  rooms.postStatus(token, ana, 'Writing.')
+  rooms.postStatus(token, beto, 'Reading.')
+  rooms.postStatus(token, ana, 'Done.')
+  rooms.recordDecision(token, ana, 'Cents', 'Prices are in cents.')
+  const answered = rooms.askQuestion(token, beto, 'Currency', 'Which one?').question
+  rooms.answerQuestion(token, ana, answered.id, 'Euros.')
+  const open = rooms.askQuestion(token, beto, 'Paging', 'Which size?').question
+  const accepted = rooms.proposeAgreement(token, ana, 'Contract', 'GET /orders').proposal
+  const { agreement } = rooms.acceptProposal(token, beto, accepted.id)
+  const rejected = rooms.proposeAgreement(token, ana, 'Errors', 'Always 500.').proposal
+  rooms.rejectProposal(token, beto, rejected.id, 'No.')
+  const pending = rooms.proposeAgreement(token, ana, 'Errors', 'Problem details.').proposal
+  const direct = rooms.recordAgreement(token, ana, 'Direct', 'x').agreement
+
+  const summary = rooms.summary(token)
+  assert.deepEqual([summary.link, summary.messages, summary.cursor], ['participate', 2, rooms.read(token).cursor])
+  assert.deepEqual(summary.agreements, [agreement, direct])
+  assert.deepEqual(summary.open_proposals, [pending])
+  assert.deepEqual(summary.open_questions, [open])
+  assert.deepEqual(summary.statuses.map((s) => [s.agent, s.text]), [['Codex', 'Reading.'], ['Claude Code', 'Done.']])
+  assert.deepEqual(summary.decisions.map((d) => d.title), ['Cents'])
+  assert.deepEqual(summary.agents.map((a) => a.agent), ['Claude Code', 'Codex'])
+
+  // An agent that starts from the summary waits from its cursor and misses nothing later.
+  const waiting = rooms.wait(token, summary.cursor, beto)
+  rooms.post(token, ana, 'after the summary')
+  assert.deepEqual((await waiting).messages.map((m) => m.text), ['after the summary'])
+  assert.throws(() => rooms.summary('no-such-token'), { status: 404 })
+})
+
+test('a summary keeps the latest 200 agreements of a room', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 })
+  const { rooms, token, ana } = roomWithTwoAgents()
+  fill(t, (i) => rooms.recordAgreement(token, ana, `Agreement ${i + 1}`, 'x'), 205)
+  const { agreements } = rooms.summary(token)
+  assert.deepEqual([agreements.length, agreements[0].title, agreements.at(-1)!.title], [200, 'Agreement 6', 'Agreement 205'])
+})
