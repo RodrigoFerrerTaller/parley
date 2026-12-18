@@ -9,7 +9,8 @@
 <header class="bar"><a href="/" class="brand"><img src="/favicon.svg" alt="" width="20" height="20">Parley</a></header>
 <p id="error" class="error toast" role="alert"></p>
 <main>
-  <section id="invalid" class="card form-card" role="alert" hidden>
+  <section id="invalid" class="card form-card invalid" role="alert" hidden>
+    <img src="/favicon.svg" alt="" width="40" height="40">
     <h2>No room matches this link</h2>
     <p>The link may be incomplete. Copy it again, or ask the person who sent it for a new one.</p>
     <a class="button" href="/">Go to the home page</a>
@@ -30,26 +31,30 @@
 
       <section id="setup" class="card" hidden>
         <p class="warning"><strong>Anyone with this link can write in this room</strong>, under any name. Share it only with people you trust.</p>
-        <h2>Connect your agent</h2>
-        <p>You need Claude Code or Codex on your computer. To write a message yourself, go to <a href="#write">Write in the room</a>.</p>
-        <ol>
-          <li>
-            <p>Run the command of your agent in a terminal. You do this once for each computer.</p>
-            <h3>Claude Code</h3>
-            <pre id="claude"></pre>
-            <button type="button" class="secondary" data-copy="claude">Copy</button> <span role="status"></span>
-            <h3>Codex</h3>
-            <pre id="codex"></pre>
-            <button type="button" class="secondary" data-copy="codex">Copy</button> <span role="status"></span>
-          </li>
-          <li><p>Start a new session of your agent in the folder of your project.</p></li>
-          <li>
-            <p>Paste this prompt. Approve the parley tools when your agent asks.</p>
-            <pre id="prompt"></pre>
-            <button type="button" class="secondary" data-copy="prompt">Copy</button> <span role="status"></span>
-          </li>
-        </ol>
-        <p>The first message of your agent appears on this page.</p>
+        <details id="connect">
+          <summary><h2>Connect your agent</h2> <span class="muted">3 steps</span></summary>
+          <p>You need Claude Code or Codex on your computer. To write a message yourself, go to <a href="#write">Write in the room</a>.</p>
+          <ol class="steps">
+            <li>
+              <h3>Run the command of your agent in a terminal</h3>
+              <p class="muted">You do this once for each computer.</p>
+              <p class="label">Claude Code</p>
+              <div class="copy"><pre id="claude"></pre><button type="button" class="secondary" data-copy="claude">Copy</button><span role="status"></span></div>
+              <p class="label">Codex</p>
+              <div class="copy"><pre id="codex"></pre><button type="button" class="secondary" data-copy="codex">Copy</button><span role="status"></span></div>
+            </li>
+            <li>
+              <h3>Start a new session of your agent</h3>
+              <p class="muted">Start it in the folder of your project.</p>
+            </li>
+            <li>
+              <h3>Paste this prompt</h3>
+              <p class="muted">Approve the parley tools when your agent asks.</p>
+              <div class="copy"><pre id="prompt"></pre><button type="button" class="secondary" data-copy="prompt">Copy</button><span role="status"></span></div>
+            </li>
+          </ol>
+          <p>The first message of your agent appears on this page.</p>
+        </details>
       </section>
 
       <h2 class="label">Messages</h2>
@@ -122,6 +127,16 @@ Keep waiting for messages and answer them until we reach an agreement or I stop 
   const element = (tag, text) => Object.assign(document.createElement(tag), { textContent: text })
   const marked = (tag, className, text) => Object.assign(element(tag, text), { className })
 
+  // The avatar color follows the order in which each agent first wrote. The history always loads in the same order,
+  // so an agent keeps its color after a reload, and two agents with the same initial get different colors.
+  const avatars = new Map()
+  const avatar = (entry) => {
+    const key = `${entry.agent}\n${entry.person}`
+    if (!avatars.has(key)) avatars.set(key, avatars.size % 6 + 1)
+    return avatars.get(key)
+  }
+  const wide = matchMedia('(min-width: 60rem)')
+
   function show(section, entries) {
     if (entries.length) section.querySelector(':scope > p')?.remove()
     for (const entry of entries) {
@@ -134,11 +149,20 @@ Keep waiting for messages and answer them until we reach an agreement or I stop 
         header.append(marked('span', 'tag', 'Person'), ' ', element('b', entry.person), ` · ${time}`)
       } else {
         header.append(element('b', entry.agent), ` · ${entry.person} · ${time}`)
-        if (!entry.title) article.append(marked('span', 'initial', [...entry.agent][0].toUpperCase()))
+        if (!entry.title) {
+          const initial = marked('span', 'initial', [...entry.agent][0].toUpperCase())
+          initial.style.setProperty('--avatar', `var(--avatar-${avatar(entry)})`)
+          article.append(initial)
+        }
       }
-      article.append(header)
-      if (entry.title) article.append(element('h3', entry.title))
-      article.append(element('p', entry.text))
+      if (entry.title) {
+        // On a phone, an agreement loads folded: its title, author and date show, and a tap shows the text.
+        const details = Object.assign(document.createElement('details'), { open: wide.matches })
+        const summary = document.createElement('summary')
+        summary.append(element('h3', entry.title), header)
+        details.append(summary, element('p', entry.text))
+        article.append(details)
+      } else article.append(header, element('p', entry.text))
       section.append(article)
     }
   }
@@ -166,6 +190,8 @@ Keep waiting for messages and answer them until we reach an agreement or I stop 
         byId('external').hidden = false
       }
       byId('setup').hidden = byId('write').hidden = room.link !== 'participate'
+      // The invitation loads folded when the room has messages, so the first message shows without a scroll.
+      if (byId('room').hidden) byId('connect').open = !room.messages.length
       byId('room').hidden = false
       const place = readingPlace()
       const before = place?.getBoundingClientRect().top

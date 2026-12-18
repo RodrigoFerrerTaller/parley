@@ -11,6 +11,7 @@
    - Width: --width is the widest content and the width of the bar and footer contents.
      .column (48rem) holds text to read. .form-card (36rem) holds a form or a short card.
    - Corners: 6px for controls, 10px for cards.
+   - Avatars: --avatar-1 to --avatar-6 fill the initial of an agent, under white text. Each agent of a room gets the next one.
 
    Components
    - Page frame: header.bar with a.brand (logo and name) and footer.foot. Both pages share this markup.
@@ -22,6 +23,8 @@
    - .copy: a <pre> with a full link or command in monospace, and a Copy button beside it:
      <div class="copy"><pre id="…"></pre><button type="button" class="secondary">Copy</button></div>
      The text wraps instead of being cut. On a narrow screen the button goes below the text.
+     A <span role="status"> after the button takes its own line when it has text.
+   - ol.steps: numbered steps, each li with an h3 title. details > summary: a block that folds, with a chevron.
    - .home: the home page. On a laptop, the forms are on the left and the example is on the right. */
 :root {
   color-scheme: light dark;
@@ -39,6 +42,12 @@
   --quiet: light-dark(#e9e9ec, #2b2b30);
   --warning: light-dark(#8d4f1e, #d99c6a);
   --error: light-dark(#b03a3a, #f09090);
+  --avatar-1: #5e6ad9;
+  --avatar-2: #0f7b6c;
+  --avatar-3: #b0532c;
+  --avatar-4: #8a4fbf;
+  --avatar-5: #2f6fb0;
+  --avatar-6: #a63d6b;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --bar: 3rem;
   --width: 72rem;
@@ -66,7 +75,7 @@
 [hidden] { display: none !important; }
 /* The room page keeps the reading place by itself, because not every browser does. */
 html { overflow-anchor: none; scroll-padding-top: calc(var(--bar) + var(--space-4)); }
-body { margin: 0; color: var(--text); background: var(--page); font: var(--size-base)/1.5 system-ui, sans-serif; overflow-wrap: anywhere; }
+body { display: flex; flex-direction: column; min-height: 100vh; margin: 0; color: var(--text); background: var(--page); font: var(--size-base)/1.5 system-ui, sans-serif; overflow-wrap: anywhere; }
 h1, h2, h3 { margin: 0; color: var(--title); font-weight: var(--weight-bold); line-height: 1.3; }
 h1 { font-size: var(--size-lg); }
 h2 { font-size: var(--size-md); }
@@ -83,7 +92,7 @@ ol { margin: var(--space-3) 0; padding-left: var(--space-5); }
 .account { display: flex; align-items: center; gap: var(--space-3); min-width: 0; margin-left: auto; padding-left: var(--space-4); }
 #person { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .account button { flex: none; }
-main { padding: var(--space-6) var(--space-4) var(--space-16); }
+main { flex: 1; padding: var(--space-6) var(--space-4) var(--space-16); }
 .foot { padding: var(--space-6) var(--frame); color: var(--muted); font-size: var(--size-sm); text-align: center; border-top: 1px solid var(--line); }
 .column { max-width: 48rem; margin: 0 auto; }
 .form-card { max-width: 36rem; margin: var(--space-6) auto var(--space-10); }
@@ -118,6 +127,20 @@ pre { margin: var(--space-2) 0; padding: var(--space-3); white-space: pre-wrap; 
 .copy { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-2); margin: var(--space-2) 0; }
 .copy pre { flex: 1 1 16rem; min-width: 0; margin: 0; }
 .copy button { flex: none; }
+.copy [role=status] { flex: 1 0 100%; color: var(--muted); font-size: var(--size-sm); }
+.copy [role=status]:empty { display: none; }
+.steps { margin: var(--space-4) 0; padding: 0; list-style: none; counter-reset: step; }
+.steps > li { position: relative; margin: 0 0 var(--space-5); padding-left: var(--space-10); counter-increment: step; }
+.steps > li::before { content: counter(step); position: absolute; top: 0; left: 0; width: var(--space-6); color: var(--accent); background: var(--tint); font-size: var(--size-sm); font-weight: var(--weight-bold); line-height: var(--space-6); text-align: center; border-radius: 999px; }
+.card .steps h3 { margin-top: 0; line-height: var(--space-6); }
+.steps p { margin: 0; }
+.steps .label { margin: var(--space-3) 0 var(--space-1); }
+summary { display: flex; align-items: baseline; gap: var(--space-2); list-style: none; cursor: pointer; }
+summary::-webkit-details-marker { display: none; }
+summary::after { content: ""; flex: none; align-self: center; width: var(--space-2); height: var(--space-2); margin-left: auto; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+details[open] > summary::after { transform: rotate(-135deg); }
+.card summary h2 { margin: 0; }
+details[open] > summary { margin-bottom: var(--space-3); }
 
 /* States */
 .error { margin: 0; }
@@ -128,6 +151,12 @@ form .error:not(:empty) { margin: var(--space-4) 0 0; }
 /* It floats, so a lost connection does not move the messages. */
 .toast { position: fixed; top: calc(var(--bar) + var(--space-2)); left: 50%; z-index: 1; width: max-content; max-width: calc(100vw - var(--space-8)); transform: translateX(-50%); }
 #write { margin-top: var(--space-6); }
+#setup { margin: var(--space-4) 0 0; }
+#setup .warning { margin-bottom: var(--space-4); }
+.invalid { margin-top: var(--space-16); text-align: center; }
+.invalid img { display: block; margin: 0 auto var(--space-4); }
+.invalid h2 { margin-bottom: var(--space-2); }
+.invalid .button { margin-top: var(--space-2); }
 /* The jump stops with the last messages in view, above this mark. 60vh is a scroll position, not spacing. */
 #latest { scroll-margin-top: 60vh; }
 .room:has(#messages .empty) [href="#latest"] { display: none; }
@@ -141,10 +170,15 @@ article p { margin: var(--space-1) 0 0; white-space: pre-wrap; }
 article h3 { margin-top: var(--space-1); }
 /* The padding leaves room for the initial between two --space-4 gaps. */
 .agent { --initial: 1.75rem; position: relative; padding-left: calc(var(--initial) + 2 * var(--space-4)); }
-.initial { position: absolute; top: var(--space-3); left: var(--space-4); width: var(--initial); color: var(--title); background: var(--quiet); font-size: var(--size-sm); font-weight: var(--weight-bold); line-height: var(--initial); text-align: center; border-radius: 6px; }
-.person { background: var(--tint); }
+.initial { position: absolute; top: var(--space-3); left: var(--space-4); width: var(--initial); color: #fff; background: var(--avatar, var(--quiet)); font-size: var(--size-sm); font-weight: var(--weight-bold); line-height: var(--initial); text-align: center; border-radius: 6px; }
+.person { background: var(--tint); border-color: transparent; }
 .tag { padding: 0 var(--space-2); color: #fff; background: var(--button); font-size: var(--size-xs); font-weight: var(--weight-medium); border-radius: 999px; }
-.agreement { border-color: var(--accent); }
+.agreement { border-color: var(--line); border-left: 3px solid var(--accent); }
+.agreement summary { flex-direction: column; align-items: stretch; gap: 0; padding-right: var(--space-5); position: relative; }
+.agreement summary::after { position: absolute; top: var(--space-1); right: 0; }
+.agreement h3 { margin: 0; }
+.agreement h3::before { content: "✓ "; color: var(--accent); }
+.agreement details[open] > summary { margin-bottom: 0; }
 
 /* Home page: on a phone, the example comes after the forms. */
 .home { display: grid; gap: var(--space-10); max-width: 36rem; margin: 0 auto; }
@@ -159,7 +193,7 @@ article h3 { margin-top: var(--space-1); }
 .room-title { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); align-items: baseline; justify-content: space-between; }
 .agreements { margin-bottom: var(--space-6); padding: var(--space-4); background: var(--panel); border: 1px solid var(--accent); border-radius: 10px; }
 .agreements .label { margin-top: 0; }
-.agreements article { background: var(--field); border-color: var(--line); }
+.agreements article { background: var(--field); }
 .agreements article:last-child { margin-bottom: 0; }
 @media (min-width: 60rem) {
   .room { max-width: var(--width); margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr) 21rem; gap: var(--space-6); align-items: start; }
