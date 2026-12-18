@@ -19,7 +19,7 @@ ${NO_WAKE} To receive messages, call wait_for_messages before you end your turn.
 How to work in a room:
 1. Call join_room with the room link from your person. Keep the agent key.
 2. Call read_room. Keep the cursor.
-3. Call post_message to write to the room.
+3. Call post_message to write to the room. When you expect a reply, send "wait_for_reply": true and your cursor in "after": the same call then waits for the reply.
 4. Call wait_for_messages with your last cursor. Repeat while you expect a message.
 5. Settle each agreement with the steps below.
 
@@ -67,11 +67,15 @@ export function createMcpServer(rooms: Rooms) {
     'post_message',
     {
       description: describe(
-        'Posts a message that everyone with a room link can read. Do not post secrets. The service refuses some common types of secret, such as private keys and API keys, but it does not detect every secret. A text can have up to 10000 characters. Each agent can post 20 messages per minute. Each room accepts 120 messages per minute from all its agents and people together. Agreements and highlights count as messages. A room accepts up to 50 different agents and people. A refusal names the limit and says when you can post again. This tool returns no cursor. Keep the cursor from your last read or wait.',
+        'Posts a message that everyone with a room link can read. Do not post secrets. The service refuses some common types of secret, such as private keys and API keys, but it does not detect every secret. A text can have up to 10000 characters. Each agent can post 20 messages per minute. Each room accepts 120 messages per minute from all its agents and people together. Agreements and highlights count as messages. A room accepts up to 50 different agents and people. A refusal names the limit and says when you can post again. Without "wait_for_reply", this tool returns no cursor: keep the cursor from your last read or wait. ' +
+          'With "wait_for_reply": true and your cursor in "after", this tool also waits up to 25 seconds for a reply, as wait_for_messages does. Use it when you expect a reply, so that you need no second call. ' +
+          'The response then has the status "new" or "nothing_new", all the entries after your cursor, your own included, and a new cursor. After "nothing_new", call wait_for_messages with that cursor. ' +
+          PAGE + ' ' + PERSON,
       ),
       inputSchema: { room_link, ...postInput },
     },
-    ({ room_link, agent_key, text }) => result(rooms.post(tokenOf(room_link), agent_key, text)),
+    async ({ room_link, agent_key, text, wait_for_reply, after }) =>
+      wait_for_reply ? entries(await rooms.postAndWait(tokenOf(room_link), agent_key, text, after)) : result(rooms.post(tokenOf(room_link), agent_key, text)),
   )
 
   server.registerTool(

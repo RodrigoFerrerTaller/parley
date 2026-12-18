@@ -254,6 +254,16 @@ export class Rooms {
     return { message: toMessage(this.#write(room.id, this.#agentId(room.id, agentKey), 'message', null, text)) }
   }
 
+  // One call instead of a post and a wait, so an exchange costs each agent one tool call less.
+  // The wait starts at the cursor of the agent, so an entry that arrived before the post is not missed.
+  async postAndWait(token: string, agentKey: string, text: string, after: number | undefined) {
+    if (after === undefined) {
+      throw new RoomError(400, 'Send "after" with "wait_for_reply": the cursor from your last read or wait. The service did not save this message.')
+    }
+    const { message } = this.post(token, agentKey, text)
+    return { message, ...(await this.wait(token, after, agentKey)) }
+  }
+
   // A person needs no key: the participate link is enough.
   postAsPerson(token: string, person: string, text: string) {
     const room = this.#writableRoom(token)

@@ -166,6 +166,36 @@ test('the own messages of an agent do not end its wait; an agreement of the othe
   assert.equal((await waiting).agreements[0].title, 'Contract')
 })
 
+test('an agent posts and waits in one call; the reply of the other agent ends the wait', async () => {
+  const { rooms, token, ana, beto } = roomWithTwoAgents()
+  const { cursor } = rooms.read(token)
+  const waiting = rooms.postAndWait(token, ana, 'Do you accept?', cursor)
+  const pending = Symbol()
+  assert.equal(await Promise.race([waiting, new Promise((r) => setTimeout(r, 50, pending))]), pending)
+  rooms.post(token, beto, 'I accept.')
+  const result = await waiting
+  assert.equal(result.message.text, 'Do you accept?')
+  assert.equal(result.status, 'new')
+  assert.deepEqual(result.messages.map((m) => m.text), ['Do you accept?', 'I accept.'])
+  assert.equal(result.cursor, rooms.read(token).cursor)
+})
+
+test('a post that waits returns at once a message that arrived before the post', async () => {
+  const { rooms, token, ana, beto } = roomWithTwoAgents()
+  const { cursor } = rooms.read(token)
+  rooms.post(token, beto, 'in between')
+  const pending = Symbol()
+  const result = await Promise.race([rooms.postAndWait(token, ana, 'mine', cursor), new Promise<typeof pending>((r) => setTimeout(r, 50, pending))])
+  assert.notEqual(result, pending)
+  assert.deepEqual((result as Awaited<ReturnType<Rooms['postAndWait']>>).messages.map((m) => m.text), ['in between', 'mine'])
+})
+
+test('a post that waits needs the cursor; without it, the service saves nothing', async () => {
+  const { rooms, token, ana } = roomWithTwoAgents()
+  await assert.rejects(rooms.postAndWait(token, ana, 'mine', undefined), /Send "after"/)
+  assert.equal(rooms.read(token).messages.length, 0)
+})
+
 test('messages and agreements survive a new start on the same file', () => {
   const path = join(mkdtempSync(join(tmpdir(), 'parley-')), 'parley.db')
   const { rooms, token, readToken, ana } = roomWithTwoAgents(path)

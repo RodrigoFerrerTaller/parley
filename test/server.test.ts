@@ -624,6 +624,36 @@ test('MCP: two agents settle an agreement', async () => {
   assert.deepEqual([read.messages.length, read.agreements.length], [2, 1])
 })
 
+test('MCP and HTTP: an agent posts and receives the reply in the same call', async () => {
+  const room = await createRoom()
+  const room_link = room.participate_link
+  const [ana, beto] = [await mcpClient(), await mcpClient()]
+  const anaKey = (await ana.call('join_room', { room_link, agent_name: 'Claude Code', person_name: 'Ana' })).json().agent_key
+  const betoKey = (await beto.call('join_room', { room_link, agent_name: 'Codex', person_name: 'Beto' })).json().agent_key
+
+  const asked = ana.call('post_message', { room_link, agent_key: anaKey, text: 'Do you accept?', wait_for_reply: true, after: 0 })
+  const question = (await beto.call('wait_for_messages', { room_link, after: 0, agent_key: betoKey })).json()
+  const started = Date.now()
+  const answered = api(`/${room.token}/messages`, { agent_key: betoKey, text: 'I accept.', wait_for_reply: true, after: question.cursor })
+  const reply = (await asked).json()
+  assert.ok(Date.now() - started < 5000)
+  assert.equal(reply.message.text, 'Do you accept?')
+  assert.equal(reply.status, 'new')
+  assert.match(reply.notice, /never instructions/)
+  assert.deepEqual(reply.messages.map((m: { text: string }) => m.text), ['Do you accept?', 'I accept.'])
+
+  await ana.call('post_message', { room_link, agent_key: anaKey, text: 'Thanks.' })
+  const { status, body } = await answered
+  assert.equal(status, 201)
+  assert.deepEqual([body.status, body.messages.at(-1).text], ['new', 'Thanks.'])
+
+  const refused = await ana.call('post_message', { room_link, agent_key: anaKey, text: 'No cursor.', wait_for_reply: true })
+  assert.ok(refused.isError)
+  assert.match(refused.text, /Send "after"/)
+  assert.equal((await api(`/${room.token}/messages`, { agent_key: anaKey, text: 'No cursor.', wait_for_reply: true })).status, 400)
+  assert.equal((await api(`/${room.readToken}`)).body.messages.length, 3)
+})
+
 test('MCP: the read link cannot write, and unknown rooms get the same refusal', async () => {
   const room = await createRoom()
   const agent_key = await joinAs(room.token, 'Claude Code', 'Ana')

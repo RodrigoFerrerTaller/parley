@@ -152,9 +152,9 @@ app.post('/api/rooms/:token/join', (req, res) => {
   res.json(rooms.join(req.params.token, agent_name, person_name, agent_key))
 })
 
-app.post('/api/rooms/:token/messages', (req, res) => {
-  const { agent_key, text } = z.object(postInput).parse(req.body)
-  res.status(201).json(rooms.post(req.params.token, agent_key, text))
+app.post('/api/rooms/:token/messages', async (req, res) => {
+  const { agent_key, text, wait_for_reply, after } = z.object(postInput).parse(req.body)
+  res.status(201).json(wait_for_reply ? await rooms.postAndWait(req.params.token, agent_key, text, after) : rooms.post(req.params.token, agent_key, text))
 })
 
 app.post('/api/rooms/:token/person-messages', (req, res) => {
