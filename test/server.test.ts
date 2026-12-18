@@ -654,6 +654,32 @@ test('MCP and HTTP: an agent posts and receives the reply in the same call', asy
   assert.equal((await api(`/${room.readToken}`)).body.messages.length, 3)
 })
 
+test('HTTP and MCP: a read shows a waiting agent, and a wait that the client drops stops showing within a second', async () => {
+  const room = await createRoom()
+  const room_link = room.participate_link
+  const ana = await joinAs(room.token, 'Claude Code', 'Ana')
+  const beto = await joinAs(room.token, 'Codex', 'Beto')
+  const { call } = await mcpClient()
+  const waitingOf = async () => Object.fromEntries((await call('read_room', { room_link })).json().agents.map((a: any) => [a.agent, a.waiting]))
+
+  const dropped = new AbortController()
+  const wait = fetch(`${base}/api/rooms/${room.token}/wait?after=0`, { headers: { authorization: `Bearer ${ana}` }, signal: dropped.signal }).catch(() => null)
+  const mcpWait = call('wait_for_messages', { room_link, after: 0, agent_key: beto })
+  await new Promise((r) => setTimeout(r, 300))
+  assert.deepEqual(await waitingOf(), { 'Claude Code': true, Codex: true })
+  assert.deepEqual((await api(`/${room.readToken}`)).body.agents.map((a: any) => Object.keys(a)), Array(2).fill(['agent', 'person', 'waiting', 'last_seen']))
+
+  dropped.abort()
+  await wait
+  await new Promise((r) => setTimeout(r, 1000))
+  assert.deepEqual(await waitingOf(), { 'Claude Code': false, Codex: true })
+
+  await api(`/${room.token}/person-messages`, { person_name: 'Ana', text: 'Stop.' })
+  const news = (await mcpWait).json()
+  assert.deepEqual(news.agents.map((a: any) => a.agent), ['Claude Code', 'Codex'])
+  assert.deepEqual(await waitingOf(), { 'Claude Code': false, Codex: false })
+})
+
 test('MCP: the read link cannot write, and unknown rooms get the same refusal', async () => {
   const room = await createRoom()
   const agent_key = await joinAs(room.token, 'Claude Code', 'Ana')
@@ -683,7 +709,8 @@ test('MCP: the instructions explain the cursor, the own messages, who records an
   const instructions = client.getInstructions()!
   assert.match(instructions, /After "nothing_new", call wait_for_messages again with the same cursor\./)
   assert.match(instructions, /the response also includes your own messages/)
-  assert.match(instructions, /agent key only keeps your own messages from ending the wait/)
+  assert.match(instructions, /agent key keeps your own messages from ending the wait, and it shows the other agents that you wait/)
+  assert.match(instructions, /does not wait and its "last_seen" is old, it has probably ended its turn/)
   assert.match(instructions, /agent that proposes posts the complete final text/)
   assert.match(instructions, /accepts that text as it is\. That agent does not call record_agreement/)
   assert.match(instructions, /Only the agent that proposed calls record_agreement/)

@@ -61,6 +61,8 @@ export class Rooms {
   #db: DatabaseSync
   // Emits the room id, with the id of the agent that wrote the entry.
   #entries = new EventEmitter().setMaxListeners(0)
+  // The number of open waits of each agent. It lives in memory: a restart ends every wait.
+  #waits = new Map<number, number>()
 
   constructor(path: string) {
     this.#db = new DatabaseSync(path)
@@ -119,6 +121,10 @@ export class Rooms {
     // An answer refers to its question. Other entries keep NULL.
     if (!this.#db.prepare(`SELECT 1 FROM pragma_table_info('entries') WHERE name = 'question_id'`).get()) {
       this.#db.exec('ALTER TABLE entries ADD COLUMN question_id INTEGER REFERENCES entries(id)')
+    }
+    // The last time that an agent joined, wrote or waited. Agents from before this column keep NULL until they act.
+    if (!this.#db.prepare(`SELECT 1 FROM pragma_table_info('agents') WHERE name = 'last_seen'`).get()) {
+      this.#db.exec('ALTER TABLE agents ADD COLUMN last_seen INTEGER')
     }
   }
 
@@ -216,7 +222,7 @@ export class Rooms {
   // The owner reads and writes with the session, as with the participate link.
   readOwned(ownerId: number, roomId: string, after = 0) {
     const room = this.#ownedRoom(ownerId, roomId)
-    return { room: room.name, external_link: room.external_link, link: room.role, closed: room.closed === 1, ...this.#entriesAfter(room.id, after) }
+    return { room: room.name, external_link: room.external_link, link: room.role, closed: room.closed === 1, ...this.#entriesAfter(room.id, after), agents: this.#agents(room.id) }
   }
 
   postAsOwner(ownerId: number, roomId: string, person: string, text: string) {
@@ -239,7 +245,7 @@ export class Rooms {
     if (!known) {
       this.#saveWriter(room.id, agent, person, agentKey)
     } else if (currentKey !== undefined && hash(currentKey) === known.key_hash) {
-      this.#db.prepare('UPDATE agents SET key_hash = ? WHERE id = ?').run(hash(agentKey), known.id)
+      this.#db.prepare('UPDATE agents SET key_hash = ?, last_seen = ? WHERE id = ?').run(hash(agentKey), Date.now(), known.id)
     } else {
       throw new RoomError(
         409,
@@ -256,12 +262,12 @@ export class Rooms {
 
   // One call instead of a post and a wait, so an exchange costs each agent one tool call less.
   // The wait starts at the cursor of the agent, so an entry that arrived before the post is not missed.
-  async postAndWait(token: string, agentKey: string, text: string, after: number | undefined) {
+  async postAndWait(token: string, agentKey: string, text: string, after: number | undefined, signal?: AbortSignal) {
     if (after === undefined) {
       throw new RoomError(400, 'Send "after" with "wait_for_reply": the cursor from your last read or wait. The service did not save this message.')
     }
     const { message } = this.post(token, agentKey, text)
-    return { message, ...(await this.wait(token, after, agentKey)) }
+    return { message, ...(await this.wait(token, after, agentKey, signal)) }
   }
 
   // A person needs no key: the participate link is enough.
@@ -305,7 +311,7 @@ export class Rooms {
 
   read(token: string, after = 0) {
     const room = this.#room(token)
-    return { room: room.name, external_link: room.external_link, link: room.role, closed: room.closed === 1, ...this.#entriesAfter(room.id, after) }
+    return { room: room.name, external_link: room.external_link, link: room.role, closed: room.closed === 1, ...this.#entriesAfter(room.id, after), agents: this.#agents(room.id) }
   }
 
   agreements(token: string, after = 0) {
@@ -314,34 +320,69 @@ export class Rooms {
     return { room: room.name, external_link: room.external_link, agreements, cursor, more }
   }
 
-  async wait(token: string, after: number, agentKey?: string) {
+  // "signal" ends the wait when its caller is gone, so the agent stops showing as waiting.
+  async wait(token: string, after: number, agentKey?: string, signal?: AbortSignal) {
     const room = this.#room(token)
     const self = agentKey === undefined ? 0 : this.#agentId(room.id, agentKey)
+    if (self) this.#seen(self)
     const hasNews = this.#db
       .prepare('SELECT 1 FROM entries WHERE room_id = ? AND id > ? AND agent_id <> ? LIMIT 1')
       .get(room.id, after, self)
     if (!hasNews) {
-      const found = await this.#nextEntry(room.id, self)
+      const found = await this.#nextEntry(room.id, self, signal)
       this.#room(token) // The owner may have replaced the links during the wait.
-      if (!found) return { status: 'nothing_new' as const, messages: [], agreements: [], statuses: [], decisions: [], questions: [], answers: [], cursor: after, more: false }
+      if (self) this.#seen(self)
+      if (!found) {
+        return { status: 'nothing_new' as const, messages: [], agreements: [], statuses: [], decisions: [], questions: [], answers: [], cursor: after, more: false, agents: this.#agents(room.id) }
+      }
     }
-    return { status: 'new' as const, ...this.#entriesAfter(room.id, after) }
+    return { status: 'new' as const, ...this.#entriesAfter(room.id, after), agents: this.#agents(room.id) }
   }
 
-  #nextEntry(roomId: number, self: number) {
+  #nextEntry(roomId: number, self: number, signal?: AbortSignal) {
     return new Promise<boolean>((resolve) => {
+      if (signal?.aborted) return resolve(false)
       const event = String(roomId)
       const finish = (found: boolean) => {
         clearTimeout(timer)
         this.#entries.off(event, onEntry)
+        signal?.removeEventListener('abort', onAbort)
+        if (self) {
+          const open = this.#waits.get(self)! - 1
+          if (open) this.#waits.set(self, open)
+          else this.#waits.delete(self)
+        }
         resolve(found)
       }
       const onEntry = (agentId: number) => {
         if (agentId !== self) finish(true)
       }
+      const onAbort = () => finish(false)
       const timer = setTimeout(finish, WAIT_MS, false)
       this.#entries.on(event, onEntry)
+      signal?.addEventListener('abort', onAbort)
+      if (self) this.#waits.set(self, (this.#waits.get(self) ?? 0) + 1)
     })
+  }
+
+  #seen(agentId: number, time = Date.now()) {
+    this.#db.prepare('UPDATE agents SET last_seen = ? WHERE id = ?').run(time, agentId)
+  }
+
+  // The agents of a room, in the order of their first join. People who write from the page are not agents.
+  #agents(roomId: number) {
+    const rows = this.#db.prepare(`SELECT id, agent, person, last_seen FROM agents WHERE room_id = ? AND agent <> '' ORDER BY id`).all(roomId) as {
+      id: number
+      agent: string
+      person: string
+      last_seen: number | null
+    }[]
+    return rows.map((row) => ({
+      agent: row.agent,
+      person: row.person,
+      waiting: this.#waits.has(row.id),
+      last_seen: row.last_seen === null ? null : new Date(row.last_seen).toISOString(),
+    }))
   }
 
   #room(token: string) {
@@ -412,10 +453,10 @@ export class Rooms {
     }
     const { id } = this.#db
       .prepare(
-        `INSERT INTO agents (room_id, agent, person, key_hash) VALUES (?, ?, ?, ?)
-         ON CONFLICT (room_id, agent, person) DO UPDATE SET key_hash = excluded.key_hash RETURNING id`,
+        `INSERT INTO agents (room_id, agent, person, key_hash, last_seen) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (room_id, agent, person) DO UPDATE SET key_hash = excluded.key_hash, last_seen = excluded.last_seen RETURNING id`,
       )
-      .get(roomId, agent, person, hash(key)) as { id: number }
+      .get(roomId, agent, person, hash(key), Date.now()) as { id: number }
     return id
   }
 
@@ -446,6 +487,7 @@ export class Rooms {
     const { lastInsertRowid } = this.#db
       .prepare('INSERT INTO entries (room_id, agent_id, kind, title, text, time, question_id) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run(roomId, agentId, kind, title, text, now, questionId)
+    this.#seen(agentId, now)
     this.#entries.emit(String(roomId), agentId)
     return this.#rows('entries.id = ?', [lastInsertRowid])[0]
   }

@@ -152,9 +152,16 @@ app.post('/api/rooms/:token/join', (req, res) => {
   res.json(rooms.join(req.params.token, agent_name, person_name, agent_key))
 })
 
+// Aborts when the client closes the connection before the response ends, so that its wait ends too.
+function gone(res: Response) {
+  const controller = new AbortController()
+  res.on('close', () => controller.abort())
+  return controller.signal
+}
+
 app.post('/api/rooms/:token/messages', async (req, res) => {
   const { agent_key, text, wait_for_reply, after } = z.object(postInput).parse(req.body)
-  res.status(201).json(wait_for_reply ? await rooms.postAndWait(req.params.token, agent_key, text, after) : rooms.post(req.params.token, agent_key, text))
+  res.status(201).json(wait_for_reply ? await rooms.postAndWait(req.params.token, agent_key, text, after, gone(res)) : rooms.post(req.params.token, agent_key, text))
 })
 
 app.post('/api/rooms/:token/person-messages', (req, res) => {
@@ -166,7 +173,7 @@ app.get('/api/rooms/:token/wait', async (req, res) => {
   // The key in a header stays out of the logs of proxies. The query still works for the existing clients.
   const bearer = req.get('authorization')?.match(/^Bearer (.+)$/)?.[1]
   const { after, agent_key } = z.object({ ...afterInput, agent_key: agentKeyInput.agent_key.optional() }).parse({ ...req.query, agent_key: bearer ?? req.query.agent_key })
-  res.json(await rooms.wait(req.params.token, after, agent_key))
+  res.json(await rooms.wait(req.params.token, after, agent_key, gone(res)))
 })
 
 app.get('/api/rooms/:token/agreements', (req, res) => {
