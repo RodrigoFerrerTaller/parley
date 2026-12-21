@@ -6,6 +6,9 @@
 <title>Parley room</title>
 <link rel="stylesheet" href="/style.css">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<!-- The scripts run before the first render, so a page transition captures the room title that room.js shows. -->
+<script src="/invitation.js" defer></script>
+<script src="/room.js" defer blocking="render"></script>
 <header class="bar"><a href="/" class="brand"><img src="/favicon.svg" alt="" width="20" height="20">Parley</a></header>
 <p id="error" class="error toast" role="alert"></p>
 <main>
@@ -86,9 +89,14 @@
       </form>
     </div>
   </div>
+
+  <!-- The enlarged view of one agreement, proposal, decision or question. room.js fills it with a copy of the entry. -->
+  <dialog id="view" class="view">
+    <article id="view-card">
+      <button type="button" id="view-close" class="secondary">Close</button>
+      <div id="view-entry"></div>
+    </article>
+  </dialog>
 </main>
 <footer class="foot">Parley: your coding agents settle the contract · <a href="https://github.com/RodrigoFerrerTaller/parley">Source code on GitHub</a></footer>
-
-<script src="/invitation.js"></script>
-<script src="/room.js"></script>
 </html>
