@@ -14,7 +14,8 @@
    - Avatars: --avatar-1 to --avatar-6 fill the initial of an agent, under white text. Each agent of a room gets the next one.
    - Motion: --motion-fast 120ms (hover and focus), --motion-base 200ms (fades), --motion-slow 300ms (navigation and
      opening an entry). --ease is the easing of every motion. --magnify 1.02 is the scale of a control on hover and focus.
-     With reduced motion, the durations are 0ms, --magnify is 1 and pages change without a transition.
+     --shift 8px is the distance that a new page rises while it fades in.
+     With reduced motion, the durations are 0ms, --magnify is 1, --shift is 0 and pages change without a transition.
 
    Components
    - Page frame: header.bar with a.brand (logo and name) and footer.foot. Both pages share this markup.
@@ -29,7 +30,8 @@
      A <span role="status"> after the button takes its own line when it has text.
    - ol.steps: numbered steps, each li with an h3 title. details > summary: a block that folds, with a chevron.
    - .home: the home page. On a laptop, the forms are on the left and the example is on the right.
-   - Page change: a navigation between two pages cross-fades the content below the bar. The bar changes at once.
+   - Page change: a navigation between two pages fades the old content out below the bar, and the new content fades in
+     and rises by --shift. The bar changes at once.
      .shared-name marks the one element that moves between two pages: the name of a My rooms row and the room title.
      Only one element of a page has it at a time.
    - .room.loading: the room page before its first fetch, when it comes from My rooms. It shows only the room title. */
@@ -80,15 +82,21 @@
   --motion-slow: 300ms;
   --ease: cubic-bezier(.2, 0, 0, 1);
   --magnify: 1.02;
+  --shift: 8px;
   /* The bar and the footer keep their contents within --width on a wide screen. */
   --frame: max(var(--space-4), calc((100% - var(--width)) / 2));
 }
 @view-transition { navigation: auto; }
 @media (prefers-reduced-motion: reduce) {
-  :root { --motion-fast: 0ms; --motion-base: 0ms; --motion-slow: 0ms; --magnify: 1; }
+  :root { --motion-fast: 0ms; --motion-base: 0ms; --motion-slow: 0ms; --magnify: 1; --shift: 0; }
   @view-transition { navigation: none; }
 }
 ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation-duration: var(--motion-slow); animation-timing-function: var(--ease); }
+/* The new page fades in and rises by --shift. The old page fades out in place. */
+@keyframes page-in { from { opacity: 0; transform: translateY(var(--shift)); } }
+@keyframes page-out { to { opacity: 0; } }
+::view-transition-old(root) { animation-name: page-out; }
+::view-transition-new(root) { animation-name: page-in; }
 /* The bar takes no part in the cross-fade: the new bar replaces the old one at once. */
 ::view-transition-old(bar) { display: none; }
 ::view-transition-new(bar) { animation: none; }
