@@ -1323,6 +1323,42 @@ test('page: the room shows new entries without a reload, as plain text', async (
   window.close()
 })
 
+test('page: the entries of the first load do not fade in, also over several reads, and a later entry does', async () => {
+  const room = await createRoom()
+  const agent_key = await joinAs(room.token, 'Claude Code', 'Ana')
+  await api(`/${room.token}/messages`, { agent_key, text: 'First' })
+  await api(`/${room.token}/messages`, { agent_key, text: 'Second' })
+  const { question } = (await api(`/${room.token}/questions`, { agent_key, title: 'Format', text: 'JSON or CSV?' })).body
+  // The server returns 200 entries in a read, so the first read here returns one message and says that more remain.
+  const { window } = await openPage(room.read_link, '', (window) => {
+    const read = window.fetch
+    window.fetch = async (path, init) => {
+      const response = await read(path, init)
+      if (!String(path).endsWith('?after=0')) return response
+      const body = await response.json()
+      return Response.json({ ...body, messages: [body.messages[0]], questions: [], cursor: body.messages[0].id, more: true })
+    }
+  })
+  const { document } = window
+  await until(() => document.querySelectorAll('#messages article').length === 2 && document.querySelector('#questions article'))
+  await new Promise((resolve) => setTimeout(resolve, 2500))
+  assert.equal(document.querySelector('.arrived'), null)
+
+  await api(`/${room.token}/messages`, { agent_key, text: 'Third' })
+  await until(() => document.querySelectorAll('#messages article').length === 3)
+  assert.deepEqual([...document.querySelectorAll('.arrived')].map((node) => node.querySelector('p')!.textContent), ['Third'])
+  // jsdom runs no CSS animations, so the test ends the fade itself.
+  document.querySelector('.arrived')!.dispatchEvent(new window.Event('animationend'))
+  assert.equal(document.querySelector('.arrived'), null)
+
+  await api(`/${room.token}/questions/${question.id}/answer`, { agent_key, text: 'JSON' })
+  await until(() => document.querySelector('#answered article'))
+  assert.ok(document.querySelector('#answered article')!.classList.contains('arrived'))
+  await new Promise((resolve) => setTimeout(resolve, 2500))
+  assert.equal(document.querySelector('#agents .arrived'), null)
+  window.close()
+})
+
 test('page: the read link shows the latest status of each agent, the decisions and the questions, as plain text', async () => {
   const room = await createRoom()
   const ana = await joinAs(room.token, 'Claude Code', 'Ana')

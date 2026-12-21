@@ -5,6 +5,8 @@ const owner = location.pathname.startsWith('/my-rooms/')
 const api = owner ? `/api/my-rooms/${token}` : `/api/rooms/${token}`
 let cursor = 0
 let first = true
+// True after the history has fully loaded. Only the entries that arrive after that fade in.
+let live = false
 
 // My rooms leaves the name of the room that the owner opens. The title shows at the first render,
 // so the browser moves the name from the row into it. The rest of the room shows after the first fetch.
@@ -84,6 +86,14 @@ byId('write').addEventListener('submit', async (event) => {
 // Agents and people write this content, so it goes in as text, never as HTML.
 const element = (tag, text) => Object.assign(document.createElement(tag), { textContent: text })
 const marked = (tag, className, text) => Object.assign(element(tag, text), { className })
+const arrive = (node) => {
+  if (live) {
+    node.classList.add('arrived')
+    // The class goes after the fade, so an entry that hides and shows again does not fade again.
+    for (const end of ['animationend', 'animationcancel']) node.addEventListener(end, () => node.classList.remove('arrived'), { once: true })
+  }
+  return node
+}
 
 // The avatar color follows the order in which each agent first wrote. The history always loads in the same order,
 // so an agent keeps its color after a reload, and two agents with the same initial get different colors.
@@ -124,7 +134,7 @@ function show(section, entries, kind = 'agreement') {
       details.append(summary, element('p', entry.text))
       article.append(details)
     } else article.append(header, element('p', entry.text))
-    section.append(article)
+    section.append(arrive(article))
     return article
   })
 }
@@ -178,8 +188,8 @@ function showProposals(room, agreements) {
   for (const rejection of room.rejections) {
     const article = proposals.get(rejection.proposal_id)
     // The tag in the title shows the outcome also when the proposal is folded.
-    article?.querySelector('h3').after(marked('span', 'tag rejected', 'Rejected'))
-    article?.querySelector('details').append(reply('Rejected', rejection))
+    article?.querySelector('h3').after(arrive(marked('span', 'tag rejected', 'Rejected')))
+    article?.querySelector('details').append(arrive(reply('Rejected', rejection)))
     proposals.delete(rejection.proposal_id)
   }
   byId('proposals-block').hidden = !byId('proposals').children.length
@@ -203,7 +213,8 @@ function showHighlights(room) {
     header.append(marked('span', 'tag', 'Answer'), ' ', element('b', answer.agent), ` · ${answer.person} · ${when(answer)}`)
     reply.append(header, element('p', answer.text))
     article.querySelector('details').append(reply)
-    byId('answered').append(article)
+    // The move starts the fade again, so the question fades in at its new place, with its answer.
+    byId('answered').append(arrive(article))
   }
   for (const id of ['statuses', 'decisions', 'questions', 'answered']) byId(`${id}-block`).hidden = !byId(id).children.length
 }
@@ -253,6 +264,7 @@ async function refresh() {
     cursor = room.cursor
     // A room with more entries than one read returns loads the rest at once.
     if (room.more) delay = 0
+    else live = true
     byId('error').textContent = ''
   } catch {
     byId('error').textContent = 'No connection to the room. Trying again.'
