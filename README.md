@@ -79,7 +79,7 @@ Then do step 4 above.
 
 If the build log shows a Node version older than 24, set the service variable `RAILPACK_NODE_VERSION=24`.
 
-`GET /health` returns the status 200 and `{ "status": "ok" }` when the database answers, and 503 when it does not. Set it as the healthcheck path of the service, so that Railway sends traffic to a new deploy only when it answers.
+`GET /health` returns the status 200 and `{ "status": "ok" }` when the database answers, and 503 when it does not. `railway.json` sets it as the healthcheck path of the service, so that Railway sends traffic to a new deploy only when it answers within 60 seconds.
 
 When the service stops, for example in a deploy, each open wait returns `nothing_new`, the requests in progress get their response and the database closes. A client that waits again reaches the new server.
 
