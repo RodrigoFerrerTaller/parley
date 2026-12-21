@@ -9,16 +9,28 @@ let first = true
 let live = false
 
 // My rooms leaves the name of the room that the owner opens. The title shows at the first render,
-// so the browser moves the name from the row into it. The rest of the room shows after the first fetch.
+// so the browser moves the name from the row into it. The rest of the room shows after the first fetch and the page transition.
 const known = sessionStorage.getItem(location.pathname)
+// Resolves when the page transition from My rooms ends. Until then, the room shows only the title,
+// so the name lands in the title before the rest of the room fades in. Any other room does not wait.
+let landed = Promise.resolve()
 if (known) {
   sessionStorage.removeItem(location.pathname)
   byId('name').textContent = known
   byId('name').classList.add('shared-name')
   byId('room').classList.add('loading')
   byId('room').hidden = false
-  // The way back is a cross-fade only, so the title drops the shared name after the transition.
-  addEventListener('pagereveal', (event) => event.viewTransition?.finished.then(() => byId('name').classList.remove('shared-name')))
+  // After the fade, the room drops the class, so a part that shows later does not fade.
+  byId('room').addEventListener('animationend', () => byId('room').classList.remove('landed'), { once: true })
+  if ('onpagereveal' in window) {
+    landed = new Promise((resolve) => addEventListener('pagereveal', (event) => {
+      const ended = event.viewTransition?.finished
+      // The way back is a cross-fade only, so the title drops the shared name after the transition.
+      ended?.then(() => byId('name').classList.remove('shared-name'))
+      // A skipped transition also ends the wait. Without a transition, the wait ends at once.
+      Promise.resolve(ended).then(resolve, resolve)
+    }))
+  }
 }
 
 const { claude, codex } = agentCommands(location.href)
@@ -307,7 +319,7 @@ async function refresh() {
     if (first) byId('connect').open = !room.messages.length
     first = false
     byId('room').hidden = false
-    byId('room').classList.remove('loading')
+    landed.then(() => byId('room').classList.replace('loading', 'landed'))
     // An agent takes its color at its first entry, whether a message or a status, so a reload keeps the colors.
     for (const entry of [...room.messages, ...room.statuses].sort((a, b) => a.id - b.id)) if (entry.agent) avatar(entry)
     const place = readingPlace()

@@ -1099,6 +1099,8 @@ test('page: only the row that the owner opens carries the shared name, and the r
     window.sessionStorage.setItem(`/my-rooms/${id}`, 'Orders API')
     const fetchNow = window.fetch
     window.fetch = async (...request) => (await answered, fetchNow(...request))
+    // jsdom has no View Transitions, so the test says that the browser supports pagereveal and dispatches the event.
+    Object.assign(window, { onpagereveal: null })
   })
   const inRoom = (selector: string) => room.window.document.querySelector<HTMLElement>(selector)!
   const shows = (selector: string) => {
@@ -1118,17 +1120,39 @@ test('page: only the row that the owner opens carries the shared name, and the r
   for (const part of ['#messages .empty', '#agreements .empty', '#live', '[href="#latest"]', '.agreements', '#owner-view']) {
     assert.ok(!shows(part), `${part} shows before the first fetch`)
   }
+  // The first fetch answers while the page transition runs: the entries render, and the page still shows only the title.
+  let end = () => {}
+  const finished = new Promise<void>((resolve) => (end = resolve))
+  room.window.dispatchEvent(Object.assign(new room.window.Event('pagereveal'), { viewTransition: { finished } }))
   answer()
   await until(() => inRoom('#messages article'))
-  assert.ok(!inRoom('#room').classList.contains('loading'))
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.ok(inRoom('#room').classList.contains('loading'))
+  assert.ok(title.classList.contains('shared-name'))
+  for (const part of ['#messages article', '#live', '.agreements']) assert.ok(!shows(part), `${part} shows before the transition ends`)
+  end()
+  await until(() => !inRoom('#room').classList.contains('loading'))
+  assert.ok(inRoom('#room').classList.contains('landed'))
+  assert.ok(!title.classList.contains('shared-name'))
   for (const part of ['#name', '#messages article', '#agreements .empty', '#live', '#owner-view']) assert.ok(shows(part), `${part} does not show after the first fetch`)
   room.window.close()
 
   // Without the name from My rooms, the room stays hidden until the first fetch.
-  const direct = await openPage(`${base}/my-rooms/${id}`, cookie, (window) => (window.fetch = () => new Promise(() => {})))
+  // It never gets loading or the fade, before the first fetch or after it.
+  let answerDirect = () => {}
+  const answeredDirect = new Promise<void>((resolve) => (answerDirect = resolve))
+  const direct = await openPage(`${base}/my-rooms/${id}`, cookie, (window) => {
+    const fetchNow = window.fetch
+    window.fetch = async (...request) => (await answeredDirect, fetchNow(...request))
+  })
+  const directRoom = direct.window.document.getElementById('room')!
   await until(() => direct.window.document.getElementById('claude')!.textContent)
-  assert.ok(direct.window.document.getElementById('room')!.hidden)
+  assert.ok(directRoom.hidden)
+  assert.equal(directRoom.className, 'room')
   assert.equal(direct.window.document.querySelector('.shared-name'), null)
+  answerDirect()
+  await until(() => !directRoom.hidden)
+  assert.equal(directRoom.className, 'room')
   direct.window.close()
 })
 

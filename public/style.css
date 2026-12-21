@@ -39,7 +39,9 @@
      An entry with this control scales to --magnify on hover and while the control has keyboard focus.
    - dialog.view: the enlarged view of one entry, over the blurred and dimmed page. .morph marks the card that
      changes into the view or back. The card and the view share one view-transition-name, so only one shows at a time.
-   - .room.loading: the room page before its first fetch, when it comes from My rooms. It shows only the room title. */
+   - .room.loading: the room page when it comes from My rooms, before its first fetch and until the page transition
+     ends. It shows only the room title. room.js then changes loading to .landed, and the rest of the room fades in
+     over --motion-base, with opacity only. A room that does not come from My rooms gets neither class. */
 :root {
   color-scheme: light dark;
   --page: light-dark(#f4f4f5, #0b0b0d);
@@ -259,6 +261,9 @@ article:has(> .open) summary { padding-right: calc(var(--space-16) + var(--space
 .room-title { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); align-items: baseline; justify-content: space-between; }
 /* Before the first fetch, the page knows only the name of the room, so nothing else shows. */
 .loading > .agreements, .loading .column > :not(.room-title), .loading .room-title > :not(h1) { display: none; }
+/* After the room name lands in the title, the parts that .loading hid fade in. The fade changes only the opacity, so it moves nothing. */
+.landed > .agreements, .landed .column > :not(.room-title), .landed .room-title > :not(h1) { animation: land var(--motion-base) var(--ease); }
+@keyframes land { from { opacity: 0; } }
 .agreements { margin-bottom: var(--space-6); padding: var(--space-4); background: var(--panel); border: 1px solid var(--accent); border-radius: 10px; }
 .agreements .label { margin-top: 0; }
 .agreements article { background: var(--field); }
