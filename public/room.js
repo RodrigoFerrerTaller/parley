@@ -4,6 +4,20 @@ const token = location.pathname.split('/').at(-1)
 const owner = location.pathname.startsWith('/my-rooms/')
 const api = owner ? `/api/my-rooms/${token}` : `/api/rooms/${token}`
 let cursor = 0
+let first = true
+
+// My rooms leaves the name of the room that the owner opens. The title shows at the first render,
+// so the browser moves the name from the row into it. The rest of the room shows after the first fetch.
+const known = sessionStorage.getItem(location.pathname)
+if (known) {
+  sessionStorage.removeItem(location.pathname)
+  byId('name').textContent = known
+  byId('name').classList.add('shared-name')
+  byId('room').classList.add('loading')
+  byId('room').hidden = false
+  // The way back is a cross-fade only, so the title drops the shared name after the transition.
+  addEventListener('pagereveal', (event) => event.viewTransition?.finished.then(() => byId('name').classList.remove('shared-name')))
+}
 
 const { claude, codex } = agentCommands(location.href)
 byId('claude').textContent = claude
@@ -209,6 +223,7 @@ async function refresh() {
     if (response.status === 404) {
       byId('error').textContent = ''
       byId('invalid').hidden = false
+      byId('room').hidden = true
       return
     }
     if (!response.ok) throw new Error(room.error)
@@ -221,8 +236,10 @@ async function refresh() {
     byId('closed').hidden = !room.closed
     byId('live').hidden = room.closed
     // The invitation loads folded when the room has messages, so the first message shows without a scroll.
-    if (byId('room').hidden) byId('connect').open = !room.messages.length
+    if (first) byId('connect').open = !room.messages.length
+    first = false
     byId('room').hidden = false
+    byId('room').classList.remove('loading')
     // An agent takes its color at its first entry, whether a message or a status, so a reload keeps the colors.
     for (const entry of [...room.messages, ...room.statuses].sort((a, b) => a.id - b.id)) if (entry.agent) avatar(entry)
     const place = readingPlace()
