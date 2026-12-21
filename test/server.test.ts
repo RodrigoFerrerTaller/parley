@@ -1099,6 +1099,8 @@ test('page: only the row that the owner opens carries the shared name, and the r
     window.sessionStorage.setItem(`/my-rooms/${id}`, 'Orders API')
     const fetchNow = window.fetch
     window.fetch = async (...request) => (await answered, fetchNow(...request))
+    // jsdom has no View Transitions, so the test says that the browser supports pagereveal and dispatches the event.
+    Object.assign(window, { onpagereveal: null })
   })
   const inRoom = (selector: string) => room.window.document.querySelector<HTMLElement>(selector)!
   const shows = (selector: string) => {
@@ -1118,35 +1120,66 @@ test('page: only the row that the owner opens carries the shared name, and the r
   for (const part of ['#messages .empty', '#agreements .empty', '#live', '[href="#latest"]', '.agreements', '#owner-view']) {
     assert.ok(!shows(part), `${part} shows before the first fetch`)
   }
+  // The first fetch answers while the page transition runs: the entries render, and the page still shows only the title.
+  let end = () => {}
+  const finished = new Promise<void>((resolve) => (end = resolve))
+  room.window.dispatchEvent(Object.assign(new room.window.Event('pagereveal'), { viewTransition: { finished } }))
   answer()
   await until(() => inRoom('#messages article'))
-  assert.ok(!inRoom('#room').classList.contains('loading'))
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.ok(inRoom('#room').classList.contains('loading'))
+  assert.ok(title.classList.contains('shared-name'))
+  for (const part of ['#messages article', '#live', '.agreements']) assert.ok(!shows(part), `${part} shows before the transition ends`)
+  end()
+  await until(() => !inRoom('#room').classList.contains('loading'))
+  assert.ok(inRoom('#room').classList.contains('landed'))
+  assert.ok(!title.classList.contains('shared-name'))
   for (const part of ['#name', '#messages article', '#agreements .empty', '#live', '#owner-view']) assert.ok(shows(part), `${part} does not show after the first fetch`)
   room.window.close()
 
   // Without the name from My rooms, the room stays hidden until the first fetch.
-  const direct = await openPage(`${base}/my-rooms/${id}`, cookie, (window) => (window.fetch = () => new Promise(() => {})))
+  // It never gets loading or the fade, before the first fetch or after it.
+  let answerDirect = () => {}
+  const answeredDirect = new Promise<void>((resolve) => (answerDirect = resolve))
+  const direct = await openPage(`${base}/my-rooms/${id}`, cookie, (window) => {
+    const fetchNow = window.fetch
+    window.fetch = async (...request) => (await answeredDirect, fetchNow(...request))
+  })
+  const directRoom = direct.window.document.getElementById('room')!
   await until(() => direct.window.document.getElementById('claude')!.textContent)
-  assert.ok(direct.window.document.getElementById('room')!.hidden)
+  assert.ok(directRoom.hidden)
+  assert.equal(directRoom.className, 'room')
   assert.equal(direct.window.document.querySelector('.shared-name'), null)
+  answerDirect()
+  await until(() => !directRoom.hidden)
+  assert.equal(directRoom.className, 'room')
   direct.window.close()
 })
 
 test('style.css takes every duration and easing from the motion scale, and reduced motion turns the motion off', () => {
   const css = readFileSync('public/style.css', 'utf8')
   const header = css.slice(0, css.indexOf('*/'))
-  const scale = { '--motion-fast': '120ms', '--motion-base': '200ms', '--motion-slow': '300ms', '--ease': 'cubic-bezier(.2, 0, 0, 1)', '--magnify': '1.02' }
+  const scale = { '--motion-fast': '120ms', '--motion-base': '200ms', '--motion-slow': '300ms', '--ease': 'cubic-bezier(.2, 0, 0, 1)', '--magnify': '1.02', '--shift': '8px' }
   for (const [name, value] of Object.entries(scale)) {
     assert.ok(css.includes(`${name}: ${value};`), `${name} is not ${value}`)
     assert.ok(header.includes(name), `the header does not list ${name}`)
   }
   const reduced = css.match(/@media \(prefers-reduced-motion: reduce\) \{[^]*?\n\}/)![0]
-  for (const value of ['--motion-fast: 0ms', '--motion-base: 0ms', '--motion-slow: 0ms', '--magnify: 1;', '@view-transition { navigation: none; }']) {
+  for (const value of ['--motion-fast: 0ms', '--motion-base: 0ms', '--motion-slow: 0ms', '--magnify: 1;', '--shift: 0;', '@view-transition { navigation: none; }']) {
     assert.ok(reduced.includes(value), `reduced motion lacks ${value}`)
   }
   const rules = css.replace(/\/\*[^]*?\*\//g, '').replace(/--(motion-\w+|ease): [^;]+;/g, '')
   assert.deepEqual(rules.match(/\d+m?s\b|cubic-bezier|(?<![-\w])(ease(-in|-out|-in-out)?|linear)(?![-\w])/g), null)
-  for (const line of rules.split('\n').filter((line) => /transition:|animation/.test(line) && !line.includes('animation: none'))) {
+  // The new page rises by the distance of the scale, and only the root has these keyframes.
+  assert.match(rules, /@keyframes page-in \{ from \{ opacity: 0; transform: translateY\(var\(--shift\)\); \} \}/)
+  assert.match(rules, /::view-transition-new\(root\) \{ animation-name: page-in; \}/)
+  assert.deepEqual(rules.match(/translate[XY]?\((?!var\(--shift\)|-50%)/g), null)
+  // During the morph of an entry, the room fades in place, with keyframes of style.css and none of the browser.
+  assert.doesNotMatch(rules, /-ua-/)
+  assert.match(rules, /@keyframes fade-in \{ from \{ opacity: 0; \} \}/)
+  assert.match(rules, /:root:has\(\.morph, \.view\[open\]\)::view-transition-old\(root\) \{ animation-name: page-out; \}/)
+  assert.match(rules, /:root:has\(\.morph, \.view\[open\]\)::view-transition-new\(root\) \{ animation-name: fade-in; \}/)
+  for (const line of rules.split('\n').filter((line) => /transition:|animation(-duration)?:/.test(line) && !line.includes('animation: none'))) {
     assert.match(line, /var\(--motion-(fast|base|slow)\) *(var\(--ease\))?|animation-duration: var\(--motion-slow\)/, line)
   }
 })
@@ -1305,7 +1338,8 @@ test('page: the room shows new entries without a reload, as plain text', async (
   const { window } = await openPage(room.read_link)
   const { document } = window
   await until(() => document.querySelector('h1')!.textContent === 'Orders API')
-  for (const field of document.querySelectorAll('input, textarea, button')) assert.ok(field.closest('[hidden]'))
+  // The Open controls and the enlarged view only read, so the read link shows them.
+  for (const field of document.querySelectorAll('input, textarea, button:not(.open, #view-close)')) assert.ok(field.closest('[hidden]'))
   assert.equal(document.querySelector<HTMLAnchorElement>('#external')!.href, 'https://example.com/work-order/7')
 
   await api(`/${room.token}/messages`, { agent_key, text: '<img src=x>' })
@@ -1320,6 +1354,42 @@ test('page: the room shows new entries without a reload, as plain text', async (
   await api(`/${room.token}/agreements`, { agent_key, title: 'Contract', text: 'GET /orders' })
   await until(() => document.querySelector('#agreements article'))
   assert.equal(document.querySelectorAll('#messages article').length, 1)
+  window.close()
+})
+
+test('page: the entries of the first load do not fade in, also over several reads, and a later entry does', async () => {
+  const room = await createRoom()
+  const agent_key = await joinAs(room.token, 'Claude Code', 'Ana')
+  await api(`/${room.token}/messages`, { agent_key, text: 'First' })
+  await api(`/${room.token}/messages`, { agent_key, text: 'Second' })
+  const { question } = (await api(`/${room.token}/questions`, { agent_key, title: 'Format', text: 'JSON or CSV?' })).body
+  // The server returns 200 entries in a read, so the first read here returns one message and says that more remain.
+  const { window } = await openPage(room.read_link, '', (window) => {
+    const read = window.fetch
+    window.fetch = async (path, init) => {
+      const response = await read(path, init)
+      if (!String(path).endsWith('?after=0')) return response
+      const body = await response.json()
+      return Response.json({ ...body, messages: [body.messages[0]], questions: [], cursor: body.messages[0].id, more: true })
+    }
+  })
+  const { document } = window
+  await until(() => document.querySelectorAll('#messages article').length === 2 && document.querySelector('#questions article'))
+  await new Promise((resolve) => setTimeout(resolve, 2500))
+  assert.equal(document.querySelector('.arrived'), null)
+
+  await api(`/${room.token}/messages`, { agent_key, text: 'Third' })
+  await until(() => document.querySelectorAll('#messages article').length === 3)
+  assert.deepEqual([...document.querySelectorAll('.arrived')].map((node) => node.querySelector('p')!.textContent), ['Third'])
+  // jsdom runs no CSS animations, so the test ends the fade itself.
+  document.querySelector('.arrived')!.dispatchEvent(new window.Event('animationend'))
+  assert.equal(document.querySelector('.arrived'), null)
+
+  await api(`/${room.token}/questions/${question.id}/answer`, { agent_key, text: 'JSON' })
+  await until(() => document.querySelector('#answered article'))
+  assert.ok(document.querySelector('#answered article')!.classList.contains('arrived'))
+  await new Promise((resolve) => setTimeout(resolve, 2500))
+  assert.equal(document.querySelector('#agents .arrived'), null)
   window.close()
 })
 
@@ -1360,7 +1430,8 @@ test('page: the read link shows the latest status of each agent, the decisions a
   assert.match(document.querySelector('#answered .answer header')!.textContent!, /^Answer Claude Code · Ana · .*\d/)
   assert.equal(document.querySelector('#answered .answer p')!.textContent, 'Euros.')
   assert.equal(document.querySelectorAll('#messages article').length, 0)
-  for (const field of document.querySelectorAll('input, textarea, button')) assert.ok(field.closest('[hidden]'))
+  // The Open controls and the enlarged view only read, so the read link shows them.
+  for (const field of document.querySelectorAll('input, textarea, button:not(.open, #view-close)')) assert.ok(field.closest('[hidden]'))
   window.close()
 
   // A new page loads the whole history: only the latest status, and the question already answered.
@@ -1370,6 +1441,94 @@ test('page: the read link shows the latest status of each agent, the decisions a
   assert.deepEqual([...doc.querySelectorAll('#statuses p')].map((p) => p.textContent).sort(), ['Done.', 'Reading.'])
   assert.equal(doc.querySelectorAll('#questions article').length, 0)
   reloaded.window.close()
+})
+
+// jsdom has no showModal and no View Transitions, so the test adds the two dialog methods and the view opens without the morph.
+const withDialog = (window: JSDOM['window']) => {
+  window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  window.HTMLDialogElement.prototype.close = function () { this.open = false }
+}
+
+test('page: each entry with a title has an Open control with its title in its name, and the control does not fold the entry', async () => {
+  const room = await createRoom()
+  const ana = await joinAs(room.token, 'Claude Code', 'Ana')
+  const beto = await joinAs(room.token, 'Codex', 'Beto')
+  await api(`/${room.token}/agreements`, { agent_key: ana, title: 'Contract', text: 'GET /orders' })
+  await api(`/${room.token}/proposals`, { agent_key: ana, title: 'Currency', text: 'Euros.' })
+  await api(`/${room.token}/decisions`, { agent_key: ana, title: 'Cents', text: 'Prices are in cents.' })
+  await api(`/${room.token}/questions`, { agent_key: beto, title: 'Dates', text: 'UTC?' })
+  const { question } = (await api(`/${room.token}/questions`, { agent_key: beto, title: 'Paging', text: 'Which size?' })).body
+  await api(`/${room.token}/questions/${question.id}/answer`, { agent_key: ana, text: '50.' })
+  await api(`/${room.token}/statuses`, { agent_key: ana, text: 'Writing.' })
+  await api(`/${room.token}/messages`, { agent_key: ana, text: 'Hello.' })
+  const { window } = await openPage(room.read_link, '', withDialog)
+  const { document } = window
+  await until(() => document.querySelector('#answered article'))
+
+  const entries = [...document.querySelectorAll('.agreements article:has(h3)')]
+  assert.deepEqual(entries.map((entry) => entry.parentElement!.id), ['agreements', 'proposals', 'decisions', 'questions', 'answered'])
+  for (const entry of entries) {
+    const controls = entry.querySelectorAll('button')
+    assert.equal(controls.length, 1)
+    assert.equal(controls[0].getAttribute('aria-label'), `Open ${entry.querySelector('h3')!.textContent}`)
+    assert.equal(controls[0].closest('summary'), null)
+  }
+  // A status and a message have no title, so they have no Open control.
+  assert.equal(document.querySelectorAll('#statuses button, #messages button').length, 0)
+
+  const details = entries[0].querySelector('details')!
+  const folded = details.open
+  entries[0].querySelector('button')!.click()
+  assert.equal(details.open, folded)
+  assert.ok(document.querySelector('dialog')!.open)
+  window.close()
+})
+
+test('page: the enlarged view shows the entry with its replies, follows an answer, and closes when its proposal is accepted', async () => {
+  const room = await createRoom()
+  const ana = await joinAs(room.token, 'Claude Code', 'Ana')
+  const beto = await joinAs(room.token, 'Codex', 'Beto')
+  const { question } = (await api(`/${room.token}/questions`, { agent_key: beto, title: '<b>Dates</b>', text: 'UTC?' })).body
+  const { proposal } = (await api(`/${room.token}/proposals`, { agent_key: ana, title: 'Currency', text: 'Euros.' })).body
+  const { window } = await openPage(room.read_link, '', withDialog)
+  const { document } = window
+  const view = document.querySelector('dialog')!
+  const texts = (selector: string) => [...view.querySelectorAll(selector)].map((element) => element.textContent)
+  await until(() => document.querySelector('#questions article') && document.querySelector('#proposals article'))
+
+  // On a phone, the entry is folded. The view shows its full text anyway.
+  document.querySelector<HTMLDetailsElement>('#questions details')!.open = false
+  const control = document.querySelector<HTMLElement>('#questions button')!
+  control.click()
+  assert.ok(view.open)
+  assert.equal(view.getAttribute('aria-label'), '<b>Dates</b>')
+  assert.deepEqual([texts('h3'), texts('#view-entry > p')], [['<b>Dates</b>'], ['UTC?']])
+  assert.match(view.querySelector('header')!.textContent!, /^Codex · Beto · /)
+  assert.equal(view.querySelector('b b, summary, .open'), null)
+
+  await api(`/${room.token}/questions/${question.id}/answer`, { agent_key: ana, text: 'Yes, UTC.' })
+  await until(() => view.querySelector('.answer'))
+  assert.equal(view.querySelector('.answer p')!.textContent, 'Yes, UTC.')
+
+  document.getElementById('view-close')!.click()
+  assert.ok(!view.open)
+  assert.equal(document.activeElement, control)
+  await until(() => !document.querySelector('.morph'))
+
+  document.querySelector<HTMLElement>('#proposals button')!.click()
+  assert.deepEqual(texts('h3'), ['Currency'])
+  await api(`/${room.token}/proposals/${proposal.id}/accept`, { agent_key: beto })
+  await until(() => document.querySelector('#agreements article'))
+  assert.ok(!view.open)
+  assert.equal(document.activeElement, document.querySelector('.agreements'))
+  window.close()
+})
+
+test('style.css has the blur radius in its scales, and the room is blurred behind the enlarged view', () => {
+  const css = readFileSync('public/style.css', 'utf8')
+  assert.ok(css.includes('--blur: 8px;'))
+  assert.ok(css.slice(0, css.indexOf('*/')).includes('--blur 8px'))
+  assert.match(css, /\.view::backdrop \{[^}]*backdrop-filter: blur\(var\(--blur\)\)/)
 })
 
 test('page: the room lists its agents, and shows which one waits now', async () => {

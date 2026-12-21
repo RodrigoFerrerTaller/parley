@@ -5,18 +5,32 @@ const owner = location.pathname.startsWith('/my-rooms/')
 const api = owner ? `/api/my-rooms/${token}` : `/api/rooms/${token}`
 let cursor = 0
 let first = true
+// True after the history has fully loaded. Only the entries that arrive after that fade in.
+let live = false
 
 // My rooms leaves the name of the room that the owner opens. The title shows at the first render,
-// so the browser moves the name from the row into it. The rest of the room shows after the first fetch.
+// so the browser moves the name from the row into it. The rest of the room shows after the first fetch and the page transition.
 const known = sessionStorage.getItem(location.pathname)
+// Resolves when the page transition from My rooms ends. Until then, the room shows only the title,
+// so the name lands in the title before the rest of the room fades in. Any other room does not wait.
+let landed = Promise.resolve()
 if (known) {
   sessionStorage.removeItem(location.pathname)
   byId('name').textContent = known
   byId('name').classList.add('shared-name')
   byId('room').classList.add('loading')
   byId('room').hidden = false
-  // The way back is a cross-fade only, so the title drops the shared name after the transition.
-  addEventListener('pagereveal', (event) => event.viewTransition?.finished.then(() => byId('name').classList.remove('shared-name')))
+  // After the fade, the room drops the class, so a part that shows later does not fade.
+  byId('room').addEventListener('animationend', () => byId('room').classList.remove('landed'), { once: true })
+  if ('onpagereveal' in window) {
+    landed = new Promise((resolve) => addEventListener('pagereveal', (event) => {
+      const ended = event.viewTransition?.finished
+      // The way back is a cross-fade only, so the title drops the shared name after the transition.
+      ended?.then(() => byId('name').classList.remove('shared-name'))
+      // A skipped transition also ends the wait. Without a transition, the wait ends at once.
+      Promise.resolve(ended).then(resolve, resolve)
+    }))
+  }
 }
 
 const { claude, codex } = agentCommands(location.href)
@@ -84,6 +98,14 @@ byId('write').addEventListener('submit', async (event) => {
 // Agents and people write this content, so it goes in as text, never as HTML.
 const element = (tag, text) => Object.assign(document.createElement(tag), { textContent: text })
 const marked = (tag, className, text) => Object.assign(element(tag, text), { className })
+const arrive = (node) => {
+  if (live) {
+    node.classList.add('arrived')
+    // The class goes after the fade, so an entry that hides and shows again does not fade again.
+    for (const end of ['animationend', 'animationcancel']) node.addEventListener(end, () => node.classList.remove('arrived'), { once: true })
+  }
+  return node
+}
 
 // The avatar color follows the order in which each agent first wrote. The history always loads in the same order,
 // so an agent keeps its color after a reload, and two agents with the same initial get different colors.
@@ -122,12 +144,63 @@ function show(section, entries, kind = 'agreement') {
       const summary = document.createElement('summary')
       summary.append(element('h3', entry.title), header)
       details.append(summary, element('p', entry.text))
-      article.append(details)
+      // The Open control is outside the summary, so it does not fold or unfold the entry.
+      const control = marked('button', 'open secondary', 'Open')
+      control.type = 'button'
+      control.setAttribute('aria-label', `Open ${entry.title}`)
+      control.addEventListener('click', () => enlarge(article))
+      article.append(details, control)
     } else article.append(header, element('p', entry.text))
-    section.append(article)
+    section.append(arrive(article))
     return article
   })
 }
+
+// The enlarged view shows a copy of one entry with a title, in a modal dialog. "opened" is the entry that it shows.
+const view = byId('view')
+let opened
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
+// The card and the enlarged view share one view-transition-name, so the browser morphs one into the other.
+// Without View Transitions, or with reduced motion, the change shows at once.
+const morph = (change) =>
+  document.startViewTransition && !reducedMotion.matches ? document.startViewTransition(change).finished : Promise.resolve(change())
+
+// The copy has the title, the author header, the text and every reply, whether the entry is folded or not.
+function fillView() {
+  const [summary, ...rest] = opened.querySelector('details').children
+  byId('view-card').className = opened.className
+  byId('view-entry').replaceChildren(...[...summary.children, ...rest].map((node) => node.cloneNode(true)))
+}
+
+function enlarge(article) {
+  opened = article
+  view.setAttribute('aria-label', article.querySelector('h3').textContent)
+  article.classList.add('morph')
+  morph(() => {
+    article.classList.remove('morph')
+    fillView()
+    view.showModal()
+  })
+}
+
+function closeView() {
+  const article = opened
+  morph(() => {
+    view.close()
+    article.classList.add('morph')
+    article.querySelector('.open').focus()
+  }).then(() => article.classList.remove('morph'))
+}
+byId('view-close').addEventListener('click', closeView)
+// Escape closes the view with the morph, like the Close button.
+view.addEventListener('cancel', (event) => {
+  event.preventDefault()
+  closeView()
+})
+// The dialog has no padding, so a click on the dialog itself is a click on the backdrop.
+view.addEventListener('click', (event) => {
+  if (event.target === view) closeView()
+})
 
 // The room shows only the latest status of each agent. The earlier ones stay in the history of the API.
 const statuses = new Map()
@@ -170,7 +243,13 @@ function showProposals(room, agreements) {
   show(byId('proposals'), room.proposals, 'question').forEach((article, i) => proposals.set(room.proposals[i].id, article))
   room.agreements.forEach((agreement, i) => {
     if (!agreement.proposal_id) return
-    proposals.get(agreement.proposal_id)?.remove()
+    const proposal = proposals.get(agreement.proposal_id)
+    // The card of an accepted proposal leaves the page, so its enlarged view closes without the morph.
+    if (view.open && proposal === opened) {
+      view.close()
+      document.querySelector('.agreements').focus()
+    }
+    proposal?.remove()
     proposals.delete(agreement.proposal_id)
     const { agent, person } = agreement.proposed_by
     agreements[i].querySelector('header').replaceChildren(`Proposed by ${agent} · ${person}. Accepted by ${agreement.agent} · ${agreement.person} · ${when(agreement)}`)
@@ -178,8 +257,8 @@ function showProposals(room, agreements) {
   for (const rejection of room.rejections) {
     const article = proposals.get(rejection.proposal_id)
     // The tag in the title shows the outcome also when the proposal is folded.
-    article?.querySelector('h3').after(marked('span', 'tag rejected', 'Rejected'))
-    article?.querySelector('details').append(reply('Rejected', rejection))
+    article?.querySelector('h3').after(arrive(marked('span', 'tag rejected', 'Rejected')))
+    article?.querySelector('details').append(arrive(reply('Rejected', rejection)))
     proposals.delete(rejection.proposal_id)
   }
   byId('proposals-block').hidden = !byId('proposals').children.length
@@ -203,7 +282,8 @@ function showHighlights(room) {
     header.append(marked('span', 'tag', 'Answer'), ' ', element('b', answer.agent), ` · ${answer.person} · ${when(answer)}`)
     reply.append(header, element('p', answer.text))
     article.querySelector('details').append(reply)
-    byId('answered').append(article)
+    // The move starts the fade again, so the question fades in at its new place, with its answer.
+    byId('answered').append(arrive(article))
   }
   for (const id of ['statuses', 'decisions', 'questions', 'answered']) byId(`${id}-block`).hidden = !byId(id).children.length
 }
@@ -239,7 +319,7 @@ async function refresh() {
     if (first) byId('connect').open = !room.messages.length
     first = false
     byId('room').hidden = false
-    byId('room').classList.remove('loading')
+    landed.then(() => byId('room').classList.replace('loading', 'landed'))
     // An agent takes its color at its first entry, whether a message or a status, so a reload keeps the colors.
     for (const entry of [...room.messages, ...room.statuses].sort((a, b) => a.id - b.id)) if (entry.agent) avatar(entry)
     const place = readingPlace()
@@ -248,11 +328,14 @@ async function refresh() {
     show(byId('messages'), room.messages)
     showHighlights(room)
     showAgents(room.agents)
+    // An answer or a rejection that arrives for the open entry shows in the enlarged view.
+    if (view.open) fillView()
     const moved = place ? place.getBoundingClientRect().top - before : 0
     if (moved) scrollBy(0, moved)
     cursor = room.cursor
     // A room with more entries than one read returns loads the rest at once.
     if (room.more) delay = 0
+    else live = true
     byId('error').textContent = ''
   } catch {
     byId('error').textContent = 'No connection to the room. Trying again.'
