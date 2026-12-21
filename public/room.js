@@ -132,12 +132,63 @@ function show(section, entries, kind = 'agreement') {
       const summary = document.createElement('summary')
       summary.append(element('h3', entry.title), header)
       details.append(summary, element('p', entry.text))
-      article.append(details)
+      // The Open control is outside the summary, so it does not fold or unfold the entry.
+      const control = marked('button', 'open secondary', 'Open')
+      control.type = 'button'
+      control.setAttribute('aria-label', `Open ${entry.title}`)
+      control.addEventListener('click', () => enlarge(article))
+      article.append(details, control)
     } else article.append(header, element('p', entry.text))
     section.append(arrive(article))
     return article
   })
 }
+
+// The enlarged view shows a copy of one entry with a title, in a modal dialog. "opened" is the entry that it shows.
+const view = byId('view')
+let opened
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
+// The card and the enlarged view share one view-transition-name, so the browser morphs one into the other.
+// Without View Transitions, or with reduced motion, the change shows at once.
+const morph = (change) =>
+  document.startViewTransition && !reducedMotion.matches ? document.startViewTransition(change).finished : Promise.resolve(change())
+
+// The copy has the title, the author header, the text and every reply, whether the entry is folded or not.
+function fillView() {
+  const [summary, ...rest] = opened.querySelector('details').children
+  byId('view-card').className = opened.className
+  byId('view-entry').replaceChildren(...[...summary.children, ...rest].map((node) => node.cloneNode(true)))
+}
+
+function enlarge(article) {
+  opened = article
+  view.setAttribute('aria-label', article.querySelector('h3').textContent)
+  article.classList.add('morph')
+  morph(() => {
+    article.classList.remove('morph')
+    fillView()
+    view.showModal()
+  })
+}
+
+function closeView() {
+  const article = opened
+  morph(() => {
+    view.close()
+    article.classList.add('morph')
+    article.querySelector('.open').focus()
+  }).then(() => article.classList.remove('morph'))
+}
+byId('view-close').addEventListener('click', closeView)
+// Escape closes the view with the morph, like the Close button.
+view.addEventListener('cancel', (event) => {
+  event.preventDefault()
+  closeView()
+})
+// The dialog has no padding, so a click on the dialog itself is a click on the backdrop.
+view.addEventListener('click', (event) => {
+  if (event.target === view) closeView()
+})
 
 // The room shows only the latest status of each agent. The earlier ones stay in the history of the API.
 const statuses = new Map()
@@ -180,7 +231,13 @@ function showProposals(room, agreements) {
   show(byId('proposals'), room.proposals, 'question').forEach((article, i) => proposals.set(room.proposals[i].id, article))
   room.agreements.forEach((agreement, i) => {
     if (!agreement.proposal_id) return
-    proposals.get(agreement.proposal_id)?.remove()
+    const proposal = proposals.get(agreement.proposal_id)
+    // The card of an accepted proposal leaves the page, so its enlarged view closes without the morph.
+    if (view.open && proposal === opened) {
+      view.close()
+      document.querySelector('.agreements').focus()
+    }
+    proposal?.remove()
     proposals.delete(agreement.proposal_id)
     const { agent, person } = agreement.proposed_by
     agreements[i].querySelector('header').replaceChildren(`Proposed by ${agent} · ${person}. Accepted by ${agreement.agent} · ${agreement.person} · ${when(agreement)}`)
@@ -259,6 +316,8 @@ async function refresh() {
     show(byId('messages'), room.messages)
     showHighlights(room)
     showAgents(room.agents)
+    // An answer or a rejection that arrives for the open entry shows in the enlarged view.
+    if (view.open) fillView()
     const moved = place ? place.getBoundingClientRect().top - before : 0
     if (moved) scrollBy(0, moved)
     cursor = room.cursor
