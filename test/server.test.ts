@@ -1135,18 +1135,22 @@ test('page: only the row that the owner opens carries the shared name, and the r
 test('style.css takes every duration and easing from the motion scale, and reduced motion turns the motion off', () => {
   const css = readFileSync('public/style.css', 'utf8')
   const header = css.slice(0, css.indexOf('*/'))
-  const scale = { '--motion-fast': '120ms', '--motion-base': '200ms', '--motion-slow': '300ms', '--ease': 'cubic-bezier(.2, 0, 0, 1)', '--magnify': '1.02' }
+  const scale = { '--motion-fast': '120ms', '--motion-base': '200ms', '--motion-slow': '300ms', '--ease': 'cubic-bezier(.2, 0, 0, 1)', '--magnify': '1.02', '--shift': '8px' }
   for (const [name, value] of Object.entries(scale)) {
     assert.ok(css.includes(`${name}: ${value};`), `${name} is not ${value}`)
     assert.ok(header.includes(name), `the header does not list ${name}`)
   }
   const reduced = css.match(/@media \(prefers-reduced-motion: reduce\) \{[^]*?\n\}/)![0]
-  for (const value of ['--motion-fast: 0ms', '--motion-base: 0ms', '--motion-slow: 0ms', '--magnify: 1;', '@view-transition { navigation: none; }']) {
+  for (const value of ['--motion-fast: 0ms', '--motion-base: 0ms', '--motion-slow: 0ms', '--magnify: 1;', '--shift: 0;', '@view-transition { navigation: none; }']) {
     assert.ok(reduced.includes(value), `reduced motion lacks ${value}`)
   }
   const rules = css.replace(/\/\*[^]*?\*\//g, '').replace(/--(motion-\w+|ease): [^;]+;/g, '')
   assert.deepEqual(rules.match(/\d+m?s\b|cubic-bezier|(?<![-\w])(ease(-in|-out|-in-out)?|linear)(?![-\w])/g), null)
-  for (const line of rules.split('\n').filter((line) => /transition:|animation/.test(line) && !line.includes('animation: none'))) {
+  // The new page rises by the distance of the scale, and only the root has these keyframes.
+  assert.match(rules, /@keyframes page-in \{ from \{ opacity: 0; transform: translateY\(var\(--shift\)\); \} \}/)
+  assert.match(rules, /::view-transition-new\(root\) \{ animation-name: page-in; \}/)
+  assert.deepEqual(rules.match(/translate[XY]?\((?!var\(--shift\)|-50%)/g), null)
+  for (const line of rules.split('\n').filter((line) => /transition:|animation(-duration)?:/.test(line) && !line.includes('animation: none'))) {
     assert.match(line, /var\(--motion-(fast|base|slow)\) *(var\(--ease\))?|animation-duration: var\(--motion-slow\)/, line)
   }
 })
