@@ -118,6 +118,13 @@ async function showRooms() {
       if (room.closed) text.append(' ', Object.assign(document.createElement('span'), { className: 'tag', textContent: 'Closed' }))
       text.append(activity)
       const open = Object.assign(document.createElement('a'), { className: 'button secondary', href: `/my-rooms/${room.id}`, textContent: 'Open' })
+      // Only the row that the owner opens carries the shared name: the name moves from this row into the room title.
+      // The room page reads the name here, so its title shows before its first fetch.
+      open.addEventListener('click', () => {
+        document.querySelector('.shared-name')?.classList.remove('shared-name')
+        name.classList.add('shared-name')
+        sessionStorage.setItem(open.pathname, room.name)
+      })
       const actions = document.createElement('span')
       actions.className = 'actions'
       actions.append(open)

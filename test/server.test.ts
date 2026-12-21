@@ -916,12 +916,13 @@ test('HTTP and MCP: a client that reads only messages and agreements gets the sa
   assert.deepEqual(Object.keys(before.read.agreements[0]), ['id', 'written_by', 'agent', 'person', 'time', 'text', 'title'])
 })
 
-const openPage = (url: string, cookie = '') =>
+const openPage = (url: string, cookie = '', prepare?: (window: JSDOM['window']) => void) =>
   JSDOM.fromURL(url, {
     runScripts: 'dangerously',
     resources: 'usable',
     beforeParse(window) {
       window.fetch = (path, init) => fetch(new URL(String(path), url), { ...init, headers: { ...(init?.headers as object), cookie } })
+      prepare?.(window)
     },
   })
 
@@ -1070,6 +1071,83 @@ test('page: an owner opens, renames, closes, reopens and deletes a room from My 
     const page = await openPage(link)
     await until(() => !page.window.document.getElementById('invalid')!.hidden)
     page.window.close()
+  }
+})
+
+test('page: only the row that the owner opens carries the shared name, and the room title shows that name before the first fetch', async () => {
+  const { cookie } = await signIn('Pia')
+  for (const { token } of [await createRoom(undefined, cookie), await createRoom(undefined, cookie)]) {
+    await api(`/${token}/messages`, { agent_key: await joinAs(token, 'Codex', 'Pia'), text: 'hello' })
+  }
+  const [{ id }] = await myRooms(cookie)
+  const { window } = await openPage(`${base}/`, cookie)
+  const { document } = window
+  await until(() => document.querySelectorAll('#rooms li').length === 2)
+  // jsdom does not navigate, so the test stops the navigation after the page handles the click.
+  document.addEventListener('click', (event) => event.preventDefault())
+  const rows = [...document.querySelectorAll('#rooms li')]
+  for (const row of [rows[1], rows[0]]) {
+    row.querySelector('a')!.click()
+    assert.deepEqual([...document.querySelectorAll('.shared-name')], [row.querySelector('b')])
+  }
+  assert.equal(window.sessionStorage.getItem(`/my-rooms/${id}`), 'Orders API')
+  window.close()
+
+  let answer = () => {}
+  const answered = new Promise<void>((resolve) => (answer = resolve))
+  const room = await openPage(`${base}/my-rooms/${id}`, cookie, (window) => {
+    window.sessionStorage.setItem(`/my-rooms/${id}`, 'Orders API')
+    const fetchNow = window.fetch
+    window.fetch = async (...request) => (await answered, fetchNow(...request))
+  })
+  const inRoom = (selector: string) => room.window.document.querySelector<HTMLElement>(selector)!
+  const shows = (selector: string) => {
+    for (let element: HTMLElement | null = inRoom(selector); element; element = element.parentElement) {
+      if (element.hidden || room.window.getComputedStyle(element).display === 'none') return false
+    }
+    return true
+  }
+  const title = inRoom('#name')
+  await until(() => !inRoom('#room').hidden)
+  assert.equal(title.textContent, 'Orders API')
+  assert.ok(title.classList.contains('shared-name'))
+  assert.equal(room.window.sessionStorage.getItem(`/my-rooms/${id}`), null)
+  // Until the first fetch answers, the page shows only the title: no empty placeholder and no Live pill.
+  assert.ok(inRoom('#room').classList.contains('loading'))
+  assert.ok(shows('#name'))
+  for (const part of ['#messages .empty', '#agreements .empty', '#live', '[href="#latest"]', '.agreements', '#owner-view']) {
+    assert.ok(!shows(part), `${part} shows before the first fetch`)
+  }
+  answer()
+  await until(() => inRoom('#messages article'))
+  assert.ok(!inRoom('#room').classList.contains('loading'))
+  for (const part of ['#name', '#messages article', '#agreements .empty', '#live', '#owner-view']) assert.ok(shows(part), `${part} does not show after the first fetch`)
+  room.window.close()
+
+  // Without the name from My rooms, the room stays hidden until the first fetch.
+  const direct = await openPage(`${base}/my-rooms/${id}`, cookie, (window) => (window.fetch = () => new Promise(() => {})))
+  await until(() => direct.window.document.getElementById('claude')!.textContent)
+  assert.ok(direct.window.document.getElementById('room')!.hidden)
+  assert.equal(direct.window.document.querySelector('.shared-name'), null)
+  direct.window.close()
+})
+
+test('style.css takes every duration and easing from the motion scale, and reduced motion turns the motion off', () => {
+  const css = readFileSync('public/style.css', 'utf8')
+  const header = css.slice(0, css.indexOf('*/'))
+  const scale = { '--motion-fast': '120ms', '--motion-base': '200ms', '--motion-slow': '300ms', '--ease': 'cubic-bezier(.2, 0, 0, 1)', '--magnify': '1.02' }
+  for (const [name, value] of Object.entries(scale)) {
+    assert.ok(css.includes(`${name}: ${value};`), `${name} is not ${value}`)
+    assert.ok(header.includes(name), `the header does not list ${name}`)
+  }
+  const reduced = css.match(/@media \(prefers-reduced-motion: reduce\) \{[^]*?\n\}/)![0]
+  for (const value of ['--motion-fast: 0ms', '--motion-base: 0ms', '--motion-slow: 0ms', '--magnify: 1;', '@view-transition { navigation: none; }']) {
+    assert.ok(reduced.includes(value), `reduced motion lacks ${value}`)
+  }
+  const rules = css.replace(/\/\*[^]*?\*\//g, '').replace(/--(motion-\w+|ease): [^;]+;/g, '')
+  assert.deepEqual(rules.match(/\d+m?s\b|cubic-bezier|(?<![-\w])(ease(-in|-out|-in-out)?|linear)(?![-\w])/g), null)
+  for (const line of rules.split('\n').filter((line) => /transition:|animation/.test(line) && !line.includes('animation: none'))) {
+    assert.match(line, /var\(--motion-(fast|base|slow)\) *(var\(--ease\))?|animation-duration: var\(--motion-slow\)/, line)
   }
 })
 

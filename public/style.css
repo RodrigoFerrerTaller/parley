@@ -12,10 +12,13 @@
      .column (48rem) holds text to read. .form-card (36rem) holds a form or a short card.
    - Corners: 6px for controls, 10px for cards.
    - Avatars: --avatar-1 to --avatar-6 fill the initial of an agent, under white text. Each agent of a room gets the next one.
+   - Motion: --motion-fast 120ms (hover and focus), --motion-base 200ms (fades), --motion-slow 300ms (navigation and
+     opening an entry). --ease is the easing of every motion. --magnify 1.02 is the scale of a control on hover and focus.
+     With reduced motion, the durations are 0ms, --magnify is 1 and pages change without a transition.
 
    Components
    - Page frame: header.bar with a.brand (logo and name) and footer.foot. Both pages share this markup.
-   - button or a.button: the primary action. Add .secondary for any other action.
+   - button or a.button: the primary action. Add .secondary for any other action. It scales to --magnify on hover and focus.
    - .card: a panel with a border. .section: a block with an h2 title above its content.
    - .label: a small muted title above a list.
    - .warning: a copper notice. .error: a red message that shows only when it has text.
@@ -25,7 +28,11 @@
      The text wraps instead of being cut. On a narrow screen the button goes below the text.
      A <span role="status"> after the button takes its own line when it has text.
    - ol.steps: numbered steps, each li with an h3 title. details > summary: a block that folds, with a chevron.
-   - .home: the home page. On a laptop, the forms are on the left and the example is on the right. */
+   - .home: the home page. On a laptop, the forms are on the left and the example is on the right.
+   - Page change: a navigation between two pages cross-fades the content below the bar. The bar changes at once.
+     .shared-name marks the one element that moves between two pages: the name of a My rooms row and the room title.
+     Only one element of a page has it at a time.
+   - .room.loading: the room page before its first fetch, when it comes from My rooms. It shows only the room title. */
 :root {
   color-scheme: light dark;
   --page: light-dark(#f4f4f5, #0b0b0d);
@@ -68,9 +75,25 @@
   --space-8: 2rem;
   --space-10: 2.5rem;
   --space-16: 4rem;
+  --motion-fast: 120ms;
+  --motion-base: 200ms;
+  --motion-slow: 300ms;
+  --ease: cubic-bezier(.2, 0, 0, 1);
+  --magnify: 1.02;
   /* The bar and the footer keep their contents within --width on a wide screen. */
   --frame: max(var(--space-4), calc((100% - var(--width)) / 2));
 }
+@view-transition { navigation: auto; }
+@media (prefers-reduced-motion: reduce) {
+  :root { --motion-fast: 0ms; --motion-base: 0ms; --motion-slow: 0ms; --magnify: 1; }
+  @view-transition { navigation: none; }
+}
+::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation-duration: var(--motion-slow); animation-timing-function: var(--ease); }
+/* The bar takes no part in the cross-fade: the new bar replaces the old one at once. */
+::view-transition-old(bar) { display: none; }
+::view-transition-new(bar) { animation: none; }
+/* An inline box that wraps cannot move as one element, so the shared name is one box. */
+.shared-name { display: inline-block; view-transition-name: room-name; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 /* The room page keeps the reading place by itself, because not every browser does. */
@@ -86,7 +109,7 @@ ol { margin: var(--space-3) 0; padding-left: var(--space-5); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* Page frame */
-.bar { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; height: var(--bar); padding: 0 var(--frame); background: var(--panel); border-bottom: 1px solid var(--line); }
+.bar { view-transition-name: bar; position: sticky; top: 0; z-index: 1; display: flex; align-items: center; height: var(--bar); padding: 0 var(--frame); background: var(--panel); border-bottom: 1px solid var(--line); }
 .brand { display: flex; flex: none; align-items: center; gap: var(--space-2); color: var(--title); font-size: var(--size-md); font-weight: var(--weight-bold); text-decoration: none; }
 .brand img { display: block; }
 .account { display: flex; align-items: center; gap: var(--space-3); min-width: 0; margin-left: auto; padding-left: var(--space-4); }
@@ -120,8 +143,10 @@ input, textarea { display: block; width: 100%; margin-top: var(--space-2); paddi
 textarea { resize: vertical; }
 pre { font-family: var(--mono); font-size: var(--size-sm); }
 ::placeholder { color: var(--muted); opacity: 1; }
-button, .button { display: inline-block; padding: var(--space-2) var(--space-4); color: #fff; background: var(--button); font: inherit; font-weight: var(--weight-medium); text-decoration: none; border: 0; border-radius: 6px; cursor: pointer; }
+button, .button { display: inline-block; padding: var(--space-2) var(--space-4); color: #fff; background: var(--button); font: inherit; font-weight: var(--weight-medium); text-decoration: none; border: 0; border-radius: 6px; cursor: pointer; transition: transform var(--motion-fast) var(--ease); }
 button:hover, .button:hover { background: var(--button-hover); }
+/* Only transform changes, so nothing around the button moves. */
+:is(button:enabled, .button):is(:hover, :focus-visible) { transform: scale(var(--magnify)); }
 button:disabled { opacity: .6; cursor: default; }
 .secondary { padding: var(--space-1) var(--space-3); color: var(--title); background: var(--quiet); }
 .secondary:hover { background: var(--line); }
@@ -197,6 +222,8 @@ article h3 { margin-top: var(--space-1); }
 
 /* Room page: on a phone, the agreements come first. On a laptop, they stay on the right. */
 .room-title { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); align-items: baseline; justify-content: space-between; }
+/* Before the first fetch, the page knows only the name of the room, so nothing else shows. */
+.loading > .agreements, .loading .column > :not(.room-title), .loading .room-title > :not(h1) { display: none; }
 .agreements { margin-bottom: var(--space-6); padding: var(--space-4); background: var(--panel); border: 1px solid var(--accent); border-radius: 10px; }
 .agreements .label { margin-top: 0; }
 .agreements article { background: var(--field); }
