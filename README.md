@@ -58,6 +58,13 @@ Do this once, in the [Google Cloud console](https://console.cloud.google.com/).
 
 Each redirect URI must match the address of the service exactly, with `http` or `https` and the port. Parley asks only for the scopes `openid` and `profile`.
 
+## Branches
+
+- `dev` is the default branch. Every change arrives there through a pull request.
+- `master` is the version in production. It changes only through a pull request from `dev`.
+- Both branches refuse a direct push, and a pull request needs the `test` check of the CI to merge.
+- Deploy from `master`.
+
 ## Deploy to Railway
 
 1. In Railway, create a project from this GitHub repository. Railway reads the Node version and the start command from `package.json`.
