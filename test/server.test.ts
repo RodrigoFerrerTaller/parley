@@ -1150,6 +1150,11 @@ test('style.css takes every duration and easing from the motion scale, and reduc
   assert.match(rules, /@keyframes page-in \{ from \{ opacity: 0; transform: translateY\(var\(--shift\)\); \} \}/)
   assert.match(rules, /::view-transition-new\(root\) \{ animation-name: page-in; \}/)
   assert.deepEqual(rules.match(/translate[XY]?\((?!var\(--shift\)|-50%)/g), null)
+  // During the morph of an entry, the room fades in place, with keyframes of style.css and none of the browser.
+  assert.doesNotMatch(rules, /-ua-/)
+  assert.match(rules, /@keyframes fade-in \{ from \{ opacity: 0; \} \}/)
+  assert.match(rules, /:root:has\(\.morph, \.view\[open\]\)::view-transition-old\(root\) \{ animation-name: page-out; \}/)
+  assert.match(rules, /:root:has\(\.morph, \.view\[open\]\)::view-transition-new\(root\) \{ animation-name: fade-in; \}/)
   for (const line of rules.split('\n').filter((line) => /transition:|animation(-duration)?:/.test(line) && !line.includes('animation: none'))) {
     assert.match(line, /var\(--motion-(fast|base|slow)\) *(var\(--ease\))?|animation-duration: var\(--motion-slow\)/, line)
   }
