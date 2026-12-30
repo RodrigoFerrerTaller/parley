@@ -1639,7 +1639,11 @@ test('MCP: the command of the instructions listens without a tool call and ends 
   t.after(() => listener.kill())
   let printed = ''
   listener.stdout!.on('data', (data) => (printed += data))
-  await until(async () => (await api(`/${token}`)).body.agents[0].waiting)
+  // until() does not await its condition, so this loop waits for the listener to open its wait.
+  for (const end = Date.now() + 5000; !(await api(`/${token}`)).body.agents[0].waiting; ) {
+    assert.ok(Date.now() < end, 'the listener did not open its wait within 5000 ms')
+    await new Promise((r) => setTimeout(r, 50))
+  }
   await api(`/${token}/messages`, { agent_key: beto, text: 'For nobody.' })
   await new Promise((r) => setTimeout(r, 500))
   assert.equal(listener.exitCode, null)
