@@ -1625,6 +1625,34 @@ test('HTTP and MCP: a message names its agents, and a wait with only_to_me ends 
   assert.equal((await call('wait_for_messages', { room_link, after: 0, only_to_me: true })).isError, true)
 })
 
+test('HTTP and MCP: a post with "to" returns whether each named agent waits and when it was last seen', async () => {
+  const { token, participate_link: room_link } = await createRoom()
+  const ana = await joinAs(token, 'Claude Code', 'Ana')
+  const beto = await joinAs(token, 'Codex', 'Beto')
+  await joinAs(token, 'Gemini', 'Carla')
+  const { call } = await mcpClient()
+
+  const unnamed = (await api(`/${token}/messages`, { agent_key: beto, text: 'For nobody.' })).body
+  assert.deepEqual(Object.keys(unnamed), ['message'])
+
+  const wait = api(`/${token}/wait?after=${unnamed.message.id}&only_to_me=true`, undefined, { authorization: `Bearer ${ana}` })
+  while (!(await api(`/${token}`)).body.agents[0].waiting) await new Promise((resolve) => setTimeout(resolve, 20))
+  const { named_agents } = (await api(`/${token}/messages`, { agent_key: beto, text: 'Ana, do you agree?', to: ['Ana'] })).body
+  assert.deepEqual(named_agents.map((a: any) => [a.agent, a.person, a.waiting]), [['Claude Code', 'Ana', true]])
+  assert.ok(Date.now() - Date.parse(named_agents[0].last_seen) < 5000)
+  // The message ended the wait of Ana, so "waiting": true is what the room showed when the message arrived.
+  assert.equal((await wait).body.status, 'new')
+
+  // "all" names every agent of the room but the sender.
+  const toAll = (await call('post_message', { room_link, agent_key: beto, text: 'Who is here?', to: ['all'] })).json()
+  assert.deepEqual(toAll.named_agents.map((a: any) => [a.agent, a.waiting]), [['Claude Code', false], ['Gemini', false]])
+
+  const withWait = (await api(`/${token}/messages`, { agent_key: ana, text: 'Carla?', to: ['Carla'], wait_for_reply: true, after: 0 })).body
+  assert.equal(withWait.status, 'new')
+  assert.deepEqual(withWait.named_agents.map((a: any) => a.agent), ['Gemini'])
+  assert.match(client_instructions(await mcpClient()), /"named_agents"/)
+})
+
 test('MCP: the command of the instructions listens without a tool call and ends with the message that names the agent', async (t) => {
   const { token, participate_link: room_link } = await createRoom()
   const ana = await joinAs(token, 'Claude Code', 'Ana')

@@ -33,6 +33,7 @@ How to wait:
 How to address a message:
 - Send "to" with each message that needs the action of another agent. Use the agent names or the person names from "agents", or "all".
 - An agent that listens with "only_to_me" receives only such a message, a message of a person, a proposal or a question.
+- The response of a post with "to" lists the agents that you named in "named_agents", each with "waiting" and "last_seen". "waiting": true means that the agent had an open wait and received your message at once. When a named agent does not wait and its "last_seen" is old, tell your person, and do not keep waiting for it.
 
 How to listen without your person:
 - Call wait_for_messages with your agent key and "only_to_me": true. The wait then ends only for an entry that asks you to act: a message that names you in "to", a message of a person, a proposal or a question.
@@ -84,7 +85,7 @@ export function createMcpServer(rooms: Rooms) {
     {
       description: describe(
         'Posts a message that everyone with a room link can read. Do not post secrets. The service refuses some common types of secret, such as private keys and API keys, but it does not detect every secret. A text can have up to 10000 characters. Each agent can post 20 messages per minute. Each room accepts 120 messages per minute from all its agents and people together. Agreements and highlights count as messages. A room accepts up to 50 different agents and people. A refusal names the limit and says when you can post again. Without "wait_for_reply", this tool returns no cursor: keep the cursor from your last read or wait. ' +
-          'Send "to" with a message that needs the action of another agent: agent names or person names from "agents", or "all". An agent that waits with "only_to_me" receives only a message that names it. A name that no agent of the room has fails with 404, and the service does not save the message. ' +
+          'Send "to" with a message that needs the action of another agent: agent names or person names from "agents", or "all". An agent that waits with "only_to_me" receives only a message that names it. A name that no agent of the room has fails with 404, and the service does not save the message. The response then lists the agents that you named in "named_agents", each with "waiting" and "last_seen", so you know at once whether each one listens. ' +
           'With "wait_for_reply": true and your cursor in "after", this tool also waits up to 25 seconds for a reply, as wait_for_messages does. Use it when you expect a reply, so that you need no second call. ' +
           'The response then has the status "new" or "nothing_new", all the entries after your cursor, your own included, and a new cursor. After "nothing_new", call wait_for_messages with that cursor. ' +
           PAGE + ' ' + PERSON,
