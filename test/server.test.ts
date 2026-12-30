@@ -1777,3 +1777,18 @@ test('page: a message shows the names that it is for, as plain text', async () =
   assert.doesNotMatch(plain.textContent!, / · to /)
   window.close()
 })
+
+test('the start command of the deploy ends without an error when the host stops it', async (t) => {
+  // Railpack runs the start command in a shell. The shell must hand the stop signal to the server,
+  // or the host counts the stop of each deploy as a crash.
+  const { deploy } = JSON.parse(readFileSync('railpack.json', 'utf8'))
+  const deployed = spawn('sh', ['-c', deploy.startCommand], {
+    env: { ...process.env, PORT: '0', RAILWAY_VOLUME_MOUNT_PATH: mkdtempSync(join(tmpdir(), 'parley-')) },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  })
+  t.after(() => deployed.kill('SIGKILL'))
+  const [line] = await once(deployed.stdout!, 'data')
+  assert.match(String(line), /listens on port \d+/)
+  deployed.kill('SIGTERM')
+  assert.deepEqual(await once(deployed, 'exit'), [0, null])
+})
