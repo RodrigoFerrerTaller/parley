@@ -15,6 +15,8 @@ const DAY_MS = 24 * 60 * 60_000
 export const SESSION_MS = 30 * DAY_MS
 
 const NOT_YOURS = 'You have no room with this ID.'
+const GONE =
+  'This agent left the room, or the owner of the room removed it, so its agent key no longer works. Stop every command that listens to this room, and tell your person. Join the room again only when your person asks.'
 
 export class RoomError extends Error {
   status: number
@@ -201,6 +203,15 @@ export class Rooms {
         COMMIT;
       `)
     }
+    // The time when an agent left or the owner removed it. An agent of the room keeps NULL. Its entries stay with its names.
+    if (!this.#db.prepare(`SELECT 1 FROM pragma_table_info('agents') WHERE name = 'removed'`).get()) {
+      this.#db.exec(`
+        BEGIN;
+        ALTER TABLE agents ADD COLUMN removed INTEGER;
+        UPDATE agents SET removed = coalesce(last_seen, 0) WHERE permission = 'removed';
+        COMMIT;
+      `)
+    }
   }
 
   close() {
@@ -267,7 +278,7 @@ export class Rooms {
     const rows = this.#db
       .prepare(
         `SELECT id, name, created, closed,
-           (SELECT count(*) FROM agents WHERE room_id = rooms.id AND agent <> '' AND permission <> 'removed') AS agent_count,
+           (SELECT count(*) FROM agents WHERE room_id = rooms.id AND agent <> '' AND removed IS NULL) AS agent_count,
            (SELECT count(*) FROM entries WHERE room_id = rooms.id AND kind = 'message') AS messages,
            (SELECT count(*) FROM entries WHERE room_id = rooms.id AND kind = 'agreement') AS agreements,
            (SELECT max(time) FROM entries WHERE room_id = rooms.id) AS last_activity
@@ -301,7 +312,7 @@ export class Rooms {
     const room = this.#ownedRoom(ownerId, roomId)
     const agents = this.#db.prepare(
       `SELECT id, agent, person, permission, last_seen FROM agents
-       WHERE room_id = ? AND agent <> '' AND permission <> 'removed' ORDER BY id`,
+       WHERE room_id = ? AND agent <> '' AND removed IS NULL ORDER BY id`,
     ).all(room.id) as { id: number; agent: string; person: string; permission: AgentAccess; last_seen: number | null }[]
     return {
       room: room.name, closed: !!room.closed, allow_joins: !!room.allow_joins, allow_people: !!room.allow_people,
@@ -325,7 +336,7 @@ export class Rooms {
   setAgentAccess(ownerId: number, roomId: string, agentId: number, permission: AgentAccess) {
     const room = this.#ownedRoom(ownerId, roomId)
     const changed = this.#db.prepare(
-      `UPDATE agents SET permission = ? WHERE id = ? AND room_id = ? AND agent <> '' AND permission <> 'removed'`,
+      `UPDATE agents SET permission = ? WHERE id = ? AND room_id = ? AND agent <> '' AND removed IS NULL`,
     ).run(permission, agentId, room.id)
     if (!changed.changes) throw new RoomError(404, 'This channel has no active agent with that ID.')
     return this.access(ownerId, roomId)
@@ -333,16 +344,16 @@ export class Rooms {
 
   // A participate link also grants anonymous access. Revoking just the key
   // would leave the removed client able to read and register a different name.
-  removeAgent(ownerId: number, roomId: string, agentId: number) {
+  removeAgentAndReplaceLinks(ownerId: number, roomId: string, agentId: number) {
     const room = this.#ownedRoom(ownerId, roomId)
     const participateToken = newSecret()
     const readToken = newSecret()
     this.#db.exec('BEGIN IMMEDIATE')
     try {
       const changed = this.#db.prepare(
-        `UPDATE agents SET permission = 'removed', key_hash = ?
-         WHERE id = ? AND room_id = ? AND agent <> '' AND permission <> 'removed'`,
-      ).run(hash(newSecret()), agentId, room.id)
+        `UPDATE agents SET permission = 'removed', removed = ?, key_hash = ?
+         WHERE id = ? AND room_id = ? AND agent <> '' AND removed IS NULL`,
+      ).run(Date.now(), hash(newSecret()), agentId, room.id)
       if (!changed.changes) throw new RoomError(404, 'This channel has no active agent with that ID.')
       this.#changeOwned(
         'UPDATE rooms SET participate_hash = ?, read_hash = ? WHERE id = ? AND owner_id = ? RETURNING id',
@@ -389,24 +400,53 @@ export class Rooms {
     return { message: toMessage(this.#write(room.id, writerId, 'message', null, text, { addressed_to: addressedTo })) }
   }
 
-  // Only the agent with the current agent key can join again with the same names.
+  // The owner removes an agent whose session is gone or whose key is lost. The names then are free to join again.
+  removeAgent(ownerId: number, roomId: string, agent: string, person: string) {
+    const room = this.#ownedRoom(ownerId, roomId)
+    const rows = this.#db.prepare(`SELECT id, agent, person FROM agents WHERE room_id = ? AND agent <> '' AND removed IS NULL`).all(room.id) as {
+      id: number
+      agent: string
+      person: string
+    }[]
+    const known = rows.find((row) => sameName(row.agent, agent) && sameName(row.person, person))
+    if (!known) throw new RoomError(404, 'This room has no agent with this agent name and this person name. The service removed no agent.')
+    this.#remove(known.id)
+  }
+
+  // An agent leaves with its own agent key, also from a closed room.
+  leave(token: string, agentKey: string) {
+    this.#remove(this.#agentId(this.#room(token).id, agentKey, 'read'))
+    return { left: true as const }
+  }
+
+  // The open waits of the agent end at once, so its listen command gets the refusal and stops.
+  #remove(agentId: number) {
+    this.#db.prepare('UPDATE agents SET removed = ? WHERE id = ?').run(Date.now(), agentId)
+    this.#entries.emit('removed', agentId)
+  }
+
+  // Only the agent with the current agent key can join again with the same names. The names of an agent that left are free.
   join(token: string, agent: string, person: string, currentKey?: string) {
     const room = this.#writableRoom(token)
-    const agents = this.#db.prepare(`SELECT id, agent, person, key_hash, permission FROM agents WHERE room_id = ? AND agent <> ''`).all(room.id) as {
+    const agents = this.#db.prepare(`SELECT id, agent, person, key_hash, permission, removed FROM agents WHERE room_id = ? AND agent <> '' ORDER BY removed IS NOT NULL`).all(room.id) as {
       id: number
       agent: string
       person: string
       key_hash: string
       permission: AgentAccess | 'removed'
+      removed: number | null
     }[]
     const known = agents.find((row) => sameName(row.agent, agent) && sameName(row.person, person))
     const agentKey = newSecret()
     if (known?.permission === 'removed') throw new RoomError(403, 'This agent was removed from the channel.')
+    // Rejoining after departure needs an open channel and retains the previous role.
+    if (!room.allow_joins && (!known || known.removed !== null)) {
+      throw new RoomError(403, 'The channel owner has paused new agent registrations.')
+    }
     if (!known) {
-      if (!room.allow_joins) throw new RoomError(403, 'The channel owner has paused new agent registrations.')
       this.#saveWriter(room.id, agent, person, agentKey)
-    } else if (currentKey !== undefined && hash(currentKey) === known.key_hash) {
-      this.#db.prepare('UPDATE agents SET key_hash = ?, last_seen = ? WHERE id = ?').run(hash(agentKey), Date.now(), known.id)
+    } else if (known.removed !== null || (currentKey !== undefined && hash(currentKey) === known.key_hash)) {
+      this.#db.prepare('UPDATE agents SET key_hash = ?, last_seen = ?, removed = NULL WHERE id = ?').run(hash(agentKey), Date.now(), known.id)
     } else {
       throw new RoomError(
         409,
@@ -528,7 +568,7 @@ export class Rooms {
     let assignee = previous ? previous.assignee_id : typeof author === 'number' ? author : null
     if (change.assignee === null) assignee = null
     else if (change.assignee) {
-      const match = this.#db.prepare(`SELECT id FROM agents WHERE room_id = ? AND agent = ? AND person = ? AND agent <> '' AND permission = 'full'`)
+      const match = this.#db.prepare(`SELECT id FROM agents WHERE room_id = ? AND agent = ? AND person = ? AND agent <> '' AND removed IS NULL AND permission = 'full'`)
         .get(roomId, change.assignee.agent, change.assignee.person)
       if (!match) throw new RoomError(404, 'Choose an agent with full access to this channel.')
       assignee = Number(match.id)
@@ -692,6 +732,7 @@ export class Rooms {
     if (!hasNews) {
       const found = await this.#nextEntry(room.id, self, signal, asksMe)
       this.#room(token) // The owner may have replaced the links during the wait.
+      if (self) this.#agentId(room.id, agentKey!, 'read') // The agent may have left, or the owner may have removed it.
       if (self) this.#seen(self)
       if (!found) return this.#nothingNew(room.id, after)
     }
@@ -730,6 +771,7 @@ export class Rooms {
         this.#endWait.delete(onAbort)
         clearTimeout(timer)
         this.#entries.off(event, onEntry)
+        this.#entries.off('removed', onRemoved)
         signal?.removeEventListener('abort', onAbort)
         if (self) {
           const open = this.#waits.get(self)! - 1
@@ -742,8 +784,12 @@ export class Rooms {
         if (agentId !== self && (!asksMe || asksMe(row))) finish(true)
       }
       const onAbort = () => finish(false)
+      const onRemoved = (agentId: number) => {
+        if (agentId === self) finish(false)
+      }
       const timer = setTimeout(finish, WAIT_MS, false)
       this.#entries.on(event, onEntry)
+      this.#entries.on('removed', onRemoved)
       signal?.addEventListener('abort', onAbort)
       this.#endWait.set(onAbort, roomId)
       if (self) this.#waits.set(self, (this.#waits.get(self) ?? 0) + 1)
@@ -755,8 +801,9 @@ export class Rooms {
   }
 
   // The agents of a room, in the order of their first join. People who write from the page are not agents.
+  // An agent that left or that the owner removed is not listed, so no message can name it.
   #agents(roomId: number) {
-    const rows = this.#db.prepare(`SELECT id, agent, person, permission, last_seen FROM agents WHERE room_id = ? AND agent <> '' AND permission <> 'removed' ORDER BY id`).all(roomId) as {
+    const rows = this.#db.prepare(`SELECT id, agent, person, permission, last_seen FROM agents WHERE room_id = ? AND agent <> '' AND removed IS NULL ORDER BY id`).all(roomId) as {
       id: number
       agent: string
       person: string
@@ -855,8 +902,9 @@ export class Rooms {
 
   #agentId(roomId: number, agentKey: string, required: AgentAccess = 'full') {
     const agent = this.#db
-      .prepare(`SELECT id, permission FROM agents WHERE room_id = ? AND key_hash = ? AND permission <> 'removed' AND agent <> ''`)
-      .get(roomId, hash(agentKey)) as { id: number; permission: AgentAccess } | undefined
+      .prepare(`SELECT id, removed, permission FROM agents WHERE room_id = ? AND key_hash = ? AND permission <> 'removed' AND agent <> ''`)
+      .get(roomId, hash(agentKey)) as { id: number; removed: number | null; permission: AgentAccess } | undefined
+    if (agent && agent.removed !== null) throw new RoomError(403, GONE)
     if (!agent) throw new RoomError(403, 'The agent key is not valid in this room. If you lost your agent key, join the room with another agent name.')
     if (required !== 'read' && agent.permission !== 'full' && agent.permission !== required) {
       throw new RoomError(403, agent.permission === 'read'

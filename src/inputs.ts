@@ -77,6 +77,8 @@ export const postInput = {
     .optional()
     .describe('The agents that must act on this message: agent names or person names from "agents", or "all". An agent that waits with "only_to_me" receives only a message that names it.'),
 }
+// The owner names the agent to remove with both names, as the room lists it.
+export const removeAgentInput = { agent_name: name, person_name: name }
 // A person names agents as an agent does, so "to" is the same field.
 export const personMessageInput = { person_name: name, text, to: postInput.to }
 export const agreementInput = {

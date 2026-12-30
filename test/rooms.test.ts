@@ -796,14 +796,14 @@ test('removal rotates both links, ends active waits, preserves history and keeps
   const cursor = rooms.read(token).cursor
   const waiting = rooms.wait(token, cursor, ana, undefined, true)
   const watching = rooms.wait(readToken, cursor)
-  const replacement = rooms.removeAgent(owner, room, id)
+  const replacement = rooms.removeAgentAndReplaceLinks(owner, room, id)
   const next = replacement.participateToken
   await Promise.all([waiting, watching].map(wait => assert.rejects(wait, { status: 404 })))
   for (const old of [token, readToken]) assert.throws(() => rooms.read(old), { status: 404 })
   assert.throws(() => rooms.post(next, ana, 'x'), { status: 403 })
   assert.throws(() => rooms.join(next, 'Claude Code', 'Ana', ana), { status: 403 })
   assert.throws(() => rooms.join(next, 'Claude Code', 'Ana'), { status: 403 })
-  assert.throws(() => rooms.removeAgent(owner, room, id), { status: 404 })
+  assert.throws(() => rooms.removeAgentAndReplaceLinks(owner, room, id), { status: 404 })
   assert.throws(() => rooms.setAgentAccess(owner, room, id, 'full'), { status: 404 })
   assert.throws(() => rooms.post(next, beto, 'x', ['Ana']), { status: 404 })
   assert.throws(() => rooms.saveTicket(next, beto, { title: 'Task', assignee: ticket.assignee }), { status: 404 })
@@ -815,5 +815,80 @@ test('removal rotates both links, ends active waits, preserves history and keeps
   assert.equal(moved.ticket.assignee, null)
   rooms.post(next, beto, 'Still here')
   rooms.delete(owner, room)
+  rooms.close()
+})
+
+test('an agent leaves a room: its key stops working, the room no longer lists or names it, and its entries stay', () => {
+  const { rooms, token, ana, beto } = roomWithTwoAgents()
+  rooms.post(token, beto, 'before I leave')
+  assert.deepEqual(rooms.leave(token, beto), { left: true })
+
+  assert.deepEqual(rooms.read(token).agents.map((a) => a.agent), ['Claude Code'])
+  assert.deepEqual(rooms.summary(token).agents.map((a) => a.agent), ['Claude Code'])
+  const message = rooms.read(token).messages[0]
+  assert.deepEqual([message.agent, message.person, message.text], ['Codex', 'Beto', 'before I leave'])
+
+  const gone = { status: 403, message: /left the room.*owner.*removed.*Stop.*tell your person/ }
+  assert.throws(() => rooms.post(token, beto, 'x'), gone)
+  assert.throws(() => rooms.leave(token, beto), gone)
+  assert.throws(() => rooms.post(token, ana, 'x', ['Beto']), { status: 404, message: /no agent with the agent name or the person name "Beto"/ })
+  assert.throws(() => rooms.leave(token, 'invented'), { status: 403, message: /agent key is not valid/ })
+})
+
+test('the owner removes an agent, and another person does not; a wait of the removed agent ends with the refusal', async () => {
+  const { rooms, token, beto } = roomWithTwoAgents()
+  const owner = signIn(rooms, 'Ana')
+  const [{ id }] = rooms.ownedBy(owner)
+  const notYours = { status: 404, message: /no room with this ID/ }
+  assert.throws(() => rooms.removeAgent(signIn(rooms, 'Zoe'), String(id), 'Codex', 'Beto'), notYours)
+  assert.throws(() => rooms.removeAgent(owner, String(id), 'Codex', 'Nobody'), { status: 404, message: /no agent with this agent name and this person name/ })
+  rooms.post(token, beto, 'still here')
+
+  const wait = rooms.wait(token, rooms.read(token).cursor, beto)
+  rooms.removeAgent(owner, String(id), 'Codex', 'Beto')
+  await assert.rejects(wait, { status: 403, message: /left the room.*removed/ })
+  assert.deepEqual(rooms.readOwned(owner, String(id)).agents.map((a) => a.agent), ['Claude Code'])
+  assert.throws(() => rooms.removeAgent(owner, String(id), 'Codex', 'Beto'), { status: 404 })
+})
+
+test('an agent that left joins again with the same names and without its old key, which stays refused', () => {
+  const { rooms, token, ana, beto } = roomWithTwoAgents()
+  rooms.post(token, beto, 'first visit')
+  rooms.leave(token, beto)
+  const newKey = rooms.join(token, 'Codex', 'Beto').agent_key
+  rooms.post(token, newKey, 'second visit')
+  assert.throws(() => rooms.post(token, beto, 'x'), { status: 403, message: /agent key is not valid/ })
+  assert.deepEqual(rooms.read(token).agents.map((a) => a.agent), ['Claude Code', 'Codex'])
+  assert.deepEqual(rooms.read(token).messages.map((m) => `${m.agent}: ${m.text}`), ['Codex: first visit', 'Codex: second visit'])
+  assert.throws(() => rooms.join(token, 'Codex', 'Beto'), { status: 409 })
+  rooms.post(token, ana, 'Beto is back', ['Beto'])
+})
+
+test('leaving a channel keeps ticket history and cannot bypass a role or a pause on new joins', async () => {
+  const { rooms, token, readToken, ana, beto } = roomWithTwoAgents()
+  const owner = signIn(rooms, 'Ana')
+  const roomId = String(rooms.ownedBy(owner)[0].id)
+  const id = rooms.access(owner, roomId).agents[1].id
+  const { ticket } = rooms.saveTicket(token, beto, { title: 'Orders' })
+  const wait = rooms.wait(readToken, ticket.version, beto, undefined, true)
+  rooms.leave(readToken, beto)
+  await assert.rejects(wait, { status: 403, message: /left the room/ })
+  assert.equal(rooms.ownedBy(owner)[0].agent_count, 1)
+  assert.deepEqual(rooms.access(owner, roomId).agents.map(agent => agent.person), ['Ana'])
+  assert.deepEqual(rooms.listTickets(readToken).tickets, [ticket])
+  assert.throws(() => rooms.saveTicket(token, ana, { title: 'New', assignee: ticket.assignee }), { status: 404 })
+  assert.throws(() => rooms.setAgentAccess(owner, roomId, id, 'full'), { status: 404 })
+  const again = rooms.join(token, 'Codex', 'Beto').agent_key
+  rooms.setAgentAccess(owner, roomId, id, 'read')
+  const watching = rooms.wait(token, ticket.version, again)
+  rooms.post(token, ana, 'Welcome back')
+  assert.equal((await watching).status, 'new')
+  rooms.setAccess(owner, roomId, { allow_joins: false })
+  rooms.leave(token, again)
+  assert.throws(() => rooms.join(token, 'Codex', 'Beto', again), { status: 403 })
+  rooms.setAccess(owner, roomId, { allow_joins: true })
+  const current = rooms.join(token, 'Codex', 'Beto').agent_key
+  assert.throws(() => rooms.post(token, current, 'no'), { status: 403 })
+  assert.throws(() => rooms.saveTicket(token, current, { title: 'no' }), { status: 403 })
   rooms.close()
 })

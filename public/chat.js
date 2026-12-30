@@ -195,6 +195,11 @@ function showRoster(list, messages) {
       })
       line.append(mention)
     }
+    if (owner) {
+      const remove = action('Remove ' + agentLabel(agent) + ' from the room', 'remove', () => openAccess(token, agent))
+      remove.classList.add('remove-agent')
+      line.append(remove)
+    }
     return line
   }))
   byId('agents-block').hidden = !agents.length

@@ -341,6 +341,9 @@ pre code { display: block; padding: 11px 16px 13px; font: 13px/1.6 var(--mono); 
 .presence .initial::after { content: ''; position: absolute; right: -3px; bottom: -3px; background: #adafc1; border: 2px solid white; width: 8px; height: 8px; border-radius: 50%; }
 .waiting .initial::after { background: #26c28a; }
 .presence .icon { margin-left: auto; }
+.presence li > div { min-width: 0; overflow-wrap: anywhere; }
+.presence .icon + .icon { margin-left: -8px; }
+.presence .remove-agent:hover { color: var(--error); background: #ffedf0; }
 .presence .icon svg { width: 16px; height: 16px; }
 .presence b { color: var(--title); display: block; font-weight: 620; }
 .presence small { font-size: 12px; color: var(--muted); display: block; }

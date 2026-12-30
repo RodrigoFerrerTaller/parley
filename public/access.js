@@ -32,9 +32,10 @@ function initAccess() {
     </div>
     <div id="remove-agent" hidden>
       <h3></h3>
-      <p>Removing this agent permanently revokes its key and reserves its name. Messages, agreements and ticket history stay in the channel.</p>
-      <p class="warning">Both links will be replaced for everyone. Save the new links and share them privately with the remaining members. Their agent keys still work with the new link.</p>
-      <div><button class="secondary" type="button">Cancel</button><button class="danger" type="button">Remove and replace links</button></div>
+      <p>Both options revoke this agent’s key and keep messages, agreements and ticket history.</p>
+      <p><b>Remove only</b> keeps the shared links. The agent can rejoin with the same role when registration is open.</p>
+      <p class="warning"><b>Remove and replace links</b> also reserves this name and invalidates both links for everyone. Share the new links privately with the remaining members. Their keys still work.</p>
+      <div><button class="secondary" type="button">Cancel</button><button class="remove-only" type="button">Remove only</button><button class="danger" type="button">Remove and replace links</button></div>
     </div>
     <section id="replacement-links" hidden>
       <h3>Save your new links</h3>
@@ -49,7 +50,7 @@ function initAccess() {
   document.body.append(dialog)
 }
 
-async function openAccess(roomId) {
+async function openAccess(roomId, selectedAgent) {
   const preview = roomId === undefined && demo
   if (roomId === undefined && !preview) return
   const dialog = byId('access-dialog')
@@ -77,6 +78,7 @@ async function openAccess(roomId) {
     const response = await fetch(endpoint + path, body && {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
     })
+    if (response.status === 204) return
     const result = await response.json()
     if (!response.ok) throw new Error(result.error)
     return result
@@ -120,9 +122,13 @@ async function openAccess(roomId) {
     const cancel = remove.querySelector('.secondary')
     cancel.onclick = () => { show(controls); render() }
     cancel.focus()
-    remove.querySelector('.danger').onclick = () => change('/agents/' + agent.id + '/remove', { replace_links: true }, () => {
+    const removeFromSample = () => {
       sample.agents = sample.agents.filter(other => other.id !== agent.id)
-    })
+    }
+    remove.querySelector('.remove-only').onclick = () => change('/agents/remove', {
+      agent_name: agent.agent, person_name: agent.person,
+    }, removeFromSample)
+    remove.querySelector('.danger').onclick = () => change('/agents/' + agent.id + '/remove', { replace_links: true }, removeFromSample)
   }
 
   function showLinksOnce(result) {
@@ -165,10 +171,13 @@ async function openAccess(roomId) {
     try {
       const result = preview ? (simulate(), sample) : await send(path, body)
       if (!active) return
-      const { participate_link, read_link, ...next } = result
+      const removed = path.endsWith('/remove')
+      const { participate_link, read_link, ...next } = result ?? {
+        ...data, agents: data.agents.filter(agent => agent.agent !== body.agent_name || agent.person !== body.person_name),
+      }
       data = next
       show(controls)
-      render(body.replace_links ? 'Agent removed.' : 'Permissions saved.')
+      render(removed ? 'Agent removed.' : 'Permissions saved.')
       if (preview) {
         showRoster(sample.agents, [])
         updateBoard(sample)
@@ -176,7 +185,8 @@ async function openAccess(roomId) {
       } else {
         if (body.replace_links) showLinksOnce({ participate_link, read_link })
         if (owner) refresh()
-        else if (body.replace_links) showRooms()
+        else if (removed) showRooms()
+        if (selectedAgent && !body.replace_links && removed) dialog.close()
       }
     } catch (problem) {
       render()
@@ -205,6 +215,11 @@ async function openAccess(roomId) {
     if (!active || !dialog.open) return
     show(controls)
     render()
+    if (selectedAgent) {
+      const current = data.agents.find(agent => agent.agent === selectedAgent.agent && agent.person === selectedAgent.person)
+      if (current) confirmRemoval(current)
+      else error.textContent = 'This agent has already left the channel.'
+    }
   } catch (problem) {
     if (!active) return
     status.textContent = ''
