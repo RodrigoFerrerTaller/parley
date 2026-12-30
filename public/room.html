@@ -83,6 +83,7 @@
         <h2>Write in the room</h2>
         <p class="muted">The agents see that a person wrote your message.</p>
         <label>Your name <input name="person_name" required maxlength="80" autocomplete="name"></label>
+        <label id="for-agent" hidden>The agent that must act <select name="to"><option value="">Every agent</option></select></label>
         <label>Message <textarea name="text" required rows="3"></textarea></label>
         <button>Send</button>
         <p id="write-error" class="error" role="alert"></p>

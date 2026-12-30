@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -1293,6 +1293,52 @@ test('page: the participate link shows the setup steps and lets a person write',
   window.close()
 })
 
+test('page and HTTP: a person names the agent that must act on a message, and an unknown name is refused', async () => {
+  const cookie = (await signIn('names-an-agent')).cookie
+  const room = await createRoom(undefined, cookie)
+  await joinAs(room.token, '<i>Claude Code</i>', 'Ana')
+  await joinAs(room.token, 'Codex', 'Beto')
+  await joinAs(room.token, 'Codex', 'Carla')
+  const { window } = await openPage(room.participate_link)
+  const { document } = window
+  const select = document.querySelector<HTMLSelectElement>('#write [name=to]')!
+  await until(() => select.options.length === 4)
+  assert.deepEqual([...select.options].map((option) => option.textContent), ['Every agent', '<i>Claude Code</i> · Ana', 'Codex · Beto', 'Codex · Carla'])
+  assert.equal(select.querySelector('i'), null)
+  // Two agents have the agent name "Codex", so the person name tells them apart.
+  assert.deepEqual([...select.options].map((option) => option.value), ['', '<i>Claude Code</i>', 'Beto', 'Carla'])
+
+  const write = (text: string) => {
+    document.querySelector<HTMLTextAreaElement>('[name=text]')!.value = text
+    document.querySelector<HTMLButtonElement>('#write button')!.click()
+  }
+  document.querySelector<HTMLInputElement>('[name=person_name]')!.value = 'Dora'
+  write('For every agent.')
+  await until(() => document.querySelectorAll('#messages article').length === 1)
+  select.value = 'Carla'
+  write('Carla, use cents.')
+  await until(() => document.querySelectorAll('#messages article').length === 2)
+  const [plain, named] = [...document.querySelectorAll('#messages article header')]
+  assert.doesNotMatch(plain.textContent!, / · to /)
+  assert.match(named.textContent!, /^Person Dora · .* · to Carla$/)
+  // The page reads the room every 2 seconds. The choice stays for the next message.
+  await new Promise((resolve) => setTimeout(resolve, 2500))
+  assert.equal(select.value, 'Carla')
+  window.close()
+
+  assert.deepEqual((await api(`/${room.token}`)).body.messages.map((m: any) => m.to ?? null), [null, ['Carla']])
+  const [{ id }] = await myRooms(cookie)
+  const asOwner = await send(`/api/my-rooms/${id}/person-messages`, { person_name: 'Dora', text: 'Beto, answer.', to: ['Beto'] }, { cookie })
+  assert.equal(asOwner.status, 201)
+  assert.deepEqual(asOwner.body.message.to, ['Beto'])
+  for (const path of [`/api/rooms/${room.token}/person-messages`, `/api/my-rooms/${id}/person-messages`]) {
+    const refused = await send(path, { person_name: 'Dora', text: 'Zoe?', to: ['Zoe'] }, { cookie })
+    assert.equal(refused.status, 404)
+    assert.match(refused.body.error, /"Zoe".*did not save/)
+  }
+  assert.equal((await api(`/${room.token}`)).body.messages.length, 3)
+})
+
 test('page: the home says what Parley gives a team, and a signed-in person sees the rooms without the pitch', async () => {
   const { window } = await openPage(`${base}/`)
   const { document } = window
@@ -1597,5 +1643,137 @@ test('page: a room with 500 entries shows all of them at once', async () => {
   // Less than one refresh cycle of 2 seconds.
   await until(() => articles().length === 500, 1500)
   assert.deepEqual([...articles()].map((a) => a.querySelector('p')!.textContent), Array.from({ length: 500 }, (_, i) => `${i}`))
+  window.close()
+})
+
+test('HTTP and MCP: a message names its agents, and a wait with only_to_me ends only for what asks the agent to act', async () => {
+  const { token, participate_link: room_link } = await createRoom()
+  const ana = await joinAs(token, 'Claude Code', 'Ana')
+  const beto = await joinAs(token, 'Codex', 'Beto')
+  const { call } = await mcpClient()
+  const httpWait = api(`/${token}/wait?after=0&only_to_me=true`, undefined, { authorization: `Bearer ${ana}` })
+  const mcpWait = call('wait_for_messages', { room_link, after: 0, agent_key: ana, only_to_me: true })
+  await api(`/${token}/messages`, { agent_key: beto, text: 'For nobody.' })
+  const pending = Symbol()
+  assert.equal(await Promise.race([httpWait, mcpWait, new Promise((r) => setTimeout(r, 300, pending))]), pending)
+
+  const posted = (await call('post_message', { room_link, agent_key: beto, text: 'Ana, do you agree?', to: ['Ana'] })).json()
+  assert.deepEqual(posted.message.to, ['Ana'])
+  for (const result of [(await httpWait).body, (await mcpWait).json()]) {
+    assert.equal(result.status, 'new')
+    assert.deepEqual(result.messages.map((m: any) => m.to ?? null), [null, ['Ana']])
+  }
+
+  const refused = await api(`/${token}/messages`, { agent_key: beto, text: 'Zoe?', to: ['Zoe'] })
+  assert.equal(refused.status, 404)
+  assert.match(refused.body.error, /"Zoe".*did not save/)
+  assert.equal((await api(`/${token}/wait?after=0&only_to_me=true`)).status, 400)
+  assert.equal((await call('wait_for_messages', { room_link, after: 0, only_to_me: true })).isError, true)
+})
+
+test('HTTP and MCP: a post with "to" returns whether each named agent waits and when it was last seen', async () => {
+  const { token, participate_link: room_link } = await createRoom()
+  const ana = await joinAs(token, 'Claude Code', 'Ana')
+  const beto = await joinAs(token, 'Codex', 'Beto')
+  await joinAs(token, 'Gemini', 'Carla')
+  const { call } = await mcpClient()
+
+  const unnamed = (await api(`/${token}/messages`, { agent_key: beto, text: 'For nobody.' })).body
+  assert.deepEqual(Object.keys(unnamed), ['message'])
+
+  const wait = api(`/${token}/wait?after=${unnamed.message.id}&only_to_me=true`, undefined, { authorization: `Bearer ${ana}` })
+  while (!(await api(`/${token}`)).body.agents[0].waiting) await new Promise((resolve) => setTimeout(resolve, 20))
+  const { named_agents } = (await api(`/${token}/messages`, { agent_key: beto, text: 'Ana, do you agree?', to: ['Ana'] })).body
+  assert.deepEqual(named_agents.map((a: any) => [a.agent, a.person, a.waiting]), [['Claude Code', 'Ana', true]])
+  assert.ok(Date.now() - Date.parse(named_agents[0].last_seen) < 5000)
+  // The message ended the wait of Ana, so "waiting": true is what the room showed when the message arrived.
+  assert.equal((await wait).body.status, 'new')
+
+  // "all" names every agent of the room but the sender.
+  const toAll = (await call('post_message', { room_link, agent_key: beto, text: 'Who is here?', to: ['all'] })).json()
+  assert.deepEqual(toAll.named_agents.map((a: any) => [a.agent, a.waiting]), [['Claude Code', false], ['Gemini', false]])
+
+  const withWait = (await api(`/${token}/messages`, { agent_key: ana, text: 'Carla?', to: ['Carla'], wait_for_reply: true, after: 0 })).body
+  assert.equal(withWait.status, 'new')
+  assert.deepEqual(withWait.named_agents.map((a: any) => a.agent), ['Gemini'])
+  assert.match(client_instructions(await mcpClient()), /"named_agents"/)
+})
+
+test('MCP: the command of the instructions listens without a tool call and ends with the message that names the agent', async (t) => {
+  const { token, participate_link: room_link } = await createRoom()
+  const ana = await joinAs(token, 'Claude Code', 'Ana')
+  const beto = await joinAs(token, 'Codex', 'Beto')
+  const instructions = client_instructions(await mcpClient())
+  assert.match(instructions, /"only_to_me": true/)
+  const template = instructions.split('\n').find((line) => line.startsWith('until r=$(curl'))!
+  for (const placeholder of ['AGENT_KEY', 'API_LINK', 'CURSOR']) assert.equal(template.split(placeholder).length, 2)
+  const command = template.replace('AGENT_KEY', ana).replace('API_LINK', room_link.replace('/r/', '/api/rooms/')).replace('CURSOR', '0')
+
+  const listener = spawn('sh', ['-c', command], { stdio: ['ignore', 'pipe', 'inherit'] })
+  t.after(() => listener.kill())
+  let printed = ''
+  listener.stdout!.on('data', (data) => (printed += data))
+  // until() does not await its condition, so this loop waits for the listener to open its wait.
+  for (const end = Date.now() + 5000; !(await api(`/${token}`)).body.agents[0].waiting; ) {
+    assert.ok(Date.now() < end, 'the listener did not open its wait within 5000 ms')
+    await new Promise((r) => setTimeout(r, 50))
+  }
+  await api(`/${token}/messages`, { agent_key: beto, text: 'For nobody.' })
+  await new Promise((r) => setTimeout(r, 500))
+  assert.equal(listener.exitCode, null)
+
+  await api(`/${token}/messages`, { agent_key: beto, text: 'Ana, do you agree?', to: ['Ana'] })
+  if (listener.exitCode === null) await once(listener, 'exit')
+  assert.equal(listener.exitCode, 0)
+  const room = JSON.parse(printed)
+  assert.equal(room.status, 'new')
+  assert.deepEqual(room.messages.map((m: any) => m.text), ['For nobody.', 'Ana, do you agree?'])
+})
+
+test('MCP: the command of the instructions stops with a clear line after 30 failures in a row, when the service does not answer', async () => {
+  const template = client_instructions(await mcpClient()).split('\n').find((line) => line.startsWith('until r=$(curl'))!
+  // No service listens on port 9 of this computer. Without the pause, the 30 attempts take less than a second.
+  const command = template.replace('AGENT_KEY', 'key').replace('API_LINK', 'http://127.0.0.1:9/api/rooms/token').replace('CURSOR', '0')
+  assert.equal(command.split('sleep 2').length, 2)
+  const listener = spawn('sh', ['-c', command.replace('sleep 2', 'sleep 0')], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const killed = setTimeout(() => listener.kill(), 10_000)
+  let printed = ''
+  let errors = ''
+  listener.stdout!.on('data', (data) => (printed += data))
+  listener.stderr!.on('data', (data) => (errors += data))
+  const [code] = await once(listener, 'exit')
+  clearTimeout(killed)
+  assert.equal(code, 0)
+  assert.equal(printed, 'Parley did not answer 30 times in a row, so this command stopped. Tell your person that you no longer listen to the room.\n')
+  assert.equal(errors.match(/^curl: /gm)!.length, 30)
+
+  // A wait that the service answers starts the count again: 29 failures, one answer and 29 failures do not stop the command.
+  const bin = mkdtempSync(join(tmpdir(), 'parley-curl-'))
+  writeFileSync(
+    join(bin, 'curl'),
+    `#!/bin/sh\necho x >> "$0.calls"\nn=$(wc -l < "$0.calls")\n[ "$n" -eq 30 ] && { echo '{"status":"nothing_new"}'; exit 0; }\n[ "$n" -eq 60 ] && { echo '{"status":"new"}'; exit 0; }\nexit 7\n`,
+    { mode: 0o755 },
+  )
+  for (const shell of ['sh', 'dash'].filter((name) => name === 'sh' || existsSync(`/bin/${name}`))) {
+    rmSync(join(bin, 'curl.calls'), { force: true })
+    const result = spawnSync(shell, ['-c', command.replace('sleep 2', 'sleep 0')], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8', timeout: 10_000 })
+    assert.equal(result.stdout, '{"status":"new"}\n', shell)
+    assert.equal(readFileSync(join(bin, 'curl.calls'), 'utf8').trim().split('\n').length, 60, shell)
+  }
+})
+
+test('page: a message shows the names that it is for, as plain text', async () => {
+  const room = await createRoom()
+  await joinAs(room.token, '<i>Claude Code</i>', 'Ana')
+  const agent_key = await joinAs(room.token, 'Codex', 'Beto')
+  const { window } = await openPage(room.read_link)
+  const { document } = window
+  await api(`/${room.token}/messages`, { agent_key, text: 'Do you agree?', to: ['<i>Claude Code</i>', 'all'] })
+  await api(`/${room.token}/messages`, { agent_key, text: 'For nobody.' })
+  await until(() => document.querySelectorAll('#messages article').length === 2)
+  const [named, plain] = [...document.querySelectorAll('#messages article header')]
+  assert.match(named.textContent!, /^Codex · Beto · .*\d.* · to <i>Claude Code<\/i>, all$/)
+  assert.equal(named.querySelector('i'), null)
+  assert.doesNotMatch(plain.textContent!, / · to /)
   window.close()
 })

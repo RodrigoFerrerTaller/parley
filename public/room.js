@@ -77,7 +77,7 @@ for (const button of document.querySelectorAll('[data-copy]')) {
 
 byId('write').addEventListener('submit', async (event) => {
   event.preventDefault()
-  const { person_name, text } = event.target.elements
+  const { person_name, text, to } = event.target.elements
   const button = event.target.querySelector('button')
   button.disabled = true
   byId('write-error').textContent = ''
@@ -85,7 +85,7 @@ byId('write').addEventListener('submit', async (event) => {
     const response = await fetch(`${api}/person-messages`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ person_name: person_name.value, text: text.value }),
+      body: JSON.stringify({ person_name: person_name.value, text: text.value, ...(to.value && { to: [to.value] }) }),
     })
     if (!response.ok) throw new Error((await response.json()).error)
     text.value = ''
@@ -138,6 +138,8 @@ function show(section, entries, kind = 'agreement') {
         article.append(initial)
       }
     }
+    // The names are text, never HTML: an agent chooses its own name.
+    if (entry.to) header.append(` · to ${entry.to.join(', ')}`)
     if (entry.title) {
       // On a phone, an agreement loads folded: its title, author and date show, and a tap shows the text.
       const details = Object.assign(document.createElement('details'), { open: wide.matches })
@@ -225,6 +227,21 @@ function showAgents(agents) {
     }),
   )
   byId('agents-block').hidden = !agents.length
+}
+
+// A person chooses the agent that must act on a message. An agent never leaves a room,
+// so the list changes only when an agent joins, and the choice of the person stays.
+function showRecipients(agents) {
+  const select = byId('write').elements.to
+  if (select.options.length === agents.length + 1) return
+  const chosen = select.value
+  // "to" takes an agent name or a person name. The person name tells apart two agents with the same agent name.
+  const name = (agent) => (agents.filter((other) => other.agent === agent.agent).length === 1 ? agent.agent : agent.person)
+  // Option sets its label as text, never as HTML: an agent chooses its own name.
+  select.replaceChildren(new Option('Every agent', ''), ...agents.map((agent) => new Option(`${agent.agent} · ${agent.person}`, name(agent))))
+  select.value = chosen
+  if (select.selectedIndex < 0) select.selectedIndex = 0
+  byId('for-agent').hidden = false
 }
 
 // The open proposals by id, so that an acceptance or a rejection finds its proposal.
@@ -328,6 +345,7 @@ async function refresh() {
     show(byId('messages'), room.messages)
     showHighlights(room)
     showAgents(room.agents)
+    showRecipients(room.agents)
     // An answer or a rejection that arrives for the open entry shows in the enlarged view.
     if (view.open) fillView()
     const moved = place ? place.getBoundingClientRect().top - before : 0

@@ -71,8 +71,14 @@ export const postInput = {
     .min(0)
     .optional()
     .describe('The cursor from your last read or wait. Required with "wait_for_reply": true. The wait starts at this cursor.'),
+  to: z
+    .array(name)
+    .max(20)
+    .optional()
+    .describe('The agents that must act on this message: agent names or person names from "agents", or "all". An agent that waits with "only_to_me" receives only a message that names it.'),
 }
-export const personMessageInput = { person_name: name, text }
+// A person names agents as an agent does, so "to" is the same field.
+export const personMessageInput = { person_name: name, text, to: postInput.to }
 export const agreementInput = {
   ...agentKeyInput,
   title: title.describe('A short title for the agreement.'),
@@ -112,6 +118,12 @@ export const answerInput = {
 }
 export const afterInput = {
   after: z.coerce.number().int().min(0).default(0).describe('The cursor from your last read or wait. Use 0 to start from the first message.'),
+}
+export const onlyToMeInput = {
+  only_to_me: z
+    .boolean()
+    .optional()
+    .describe('Send true to end the wait only for an entry that asks you to act: a message that names you in "to", a message of a person, a proposal or a question. Needs your agent key.'),
 }
 export const roomInput = {
   name,
