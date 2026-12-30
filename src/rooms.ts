@@ -303,7 +303,20 @@ export class Rooms {
   post(token: string, agentKey: string, text: string, to?: string[]) {
     const room = this.#writableRoom(token)
     const agentId = this.#agentId(room.id, agentKey)
-    return { message: toMessage(this.#write(room.id, agentId, 'message', null, text, null, null, this.#addressed(room.id, to))) }
+    const addressedTo = this.#addressed(room.id, to)
+    // Read before the write: the message ends the wait of a named agent, and that agent did listen.
+    const named = to?.length ? { named_agents: this.#named(room.id, agentId, to) } : {}
+    return { message: toMessage(this.#write(room.id, agentId, 'message', null, text, null, null, addressedTo)), ...named }
+  }
+
+  // The agents that "to" names, without the sender, so the sender knows whether each one listened when the message arrived.
+  #named(roomId: number, senderId: number, to: string[]) {
+    const sender = this.#db.prepare('SELECT agent, person FROM agents WHERE id = ?').get(senderId) as { agent: string; person: string }
+    return this.#agents(roomId).filter(
+      (row) =>
+        !(row.agent === sender.agent && row.person === sender.person) &&
+        to.some((name) => isAll(name) || sameName(name, row.agent) || sameName(name, row.person)),
+    )
   }
 
   // Each name is an agent name or a person name of an agent of the room, or "all".
@@ -323,9 +336,10 @@ export class Rooms {
     if (after === undefined) {
       throw new RoomError(400, 'Send "after" with "wait_for_reply": the cursor from your last read or wait. The service did not save this message.')
     }
-    const { message } = this.post(token, agentKey, text, to)
+    const posted = this.post(token, agentKey, text, to)
+    const { message } = posted
     try {
-      return { message, ...(await this.wait(token, after, agentKey, signal)) }
+      return { ...posted, ...(await this.wait(token, after, agentKey, signal)) }
     } catch (error) {
       // The message is saved. When the limit of open waits refuses the wait, the agent gets "nothing_new" and waits later.
       if (!(error instanceof RoomError && error.status === 429)) throw error
