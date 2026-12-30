@@ -5,7 +5,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import express, { type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { googleConfigured, googlePerson, googleSignInUrl } from './google.ts'
-import { createTicketInput, listTicketsInput, updateTicketInput, acceptInput, afterInput, agentKeyInput, agreementInput, answerInput, decisionInput, joinInput, onlyToMeInput, personMessageInput, postInput, proposalInput, questionInput, rejectInput, removeAgentInput, roomInput, statusInput } from './inputs.ts'
+import { createTicketInput, listTicketsInput, updateTicketInput, acceptInput, afterInput, agentKeyInput, agreementInput, answerInput, ballotInput, closeVoteInput, decisionInput, joinInput, onlyToMeInput, personBallotInput, personMessageInput, personVoteInput, postInput, proposalInput, questionInput, rejectInput, removeAgentInput, roomInput, statusInput, voteInput } from './inputs.ts'
 import { createMcpServer } from './mcp.ts'
 import { RoomError, Rooms, SESSION_MS } from './rooms.ts'
 
@@ -152,6 +152,23 @@ app.post('/api/my-rooms/:id/person-messages', sameSiteOnly, (req, res) => {
   res.status(201).json(rooms.postAsOwner(signedIn(req).id, String(req.params.id), person_name, text, to))
 })
 
+app.post('/api/my-rooms/:id/person-votes', sameSiteOnly, (req, res) => {
+  const { person_name, title, text, options } = z.object(personVoteInput).parse(req.body)
+  res.status(201).json(rooms.startVoteAsOwner(signedIn(req).id, String(req.params.id), person_name, title, text, options))
+})
+
+app.post('/api/my-rooms/:id/person-votes/:vote/ballots', sameSiteOnly, (req, res) => {
+  const { person_name, vote_id, option } = z.object(personBallotInput).parse({ ...req.body, vote_id: req.params.vote })
+  res.status(201).json(rooms.castBallotAsOwner(signedIn(req).id, String(req.params.id), person_name, vote_id, option))
+})
+
+// The result names the owner with the name of the session, which Google verified.
+app.post('/api/my-rooms/:id/person-votes/:vote/close', sameSiteOnly, (req, res) => {
+  const { vote_id } = z.object({ vote_id: closeVoteInput.vote_id }).parse({ vote_id: req.params.vote })
+  const owner = signedIn(req)
+  res.status(201).json(rooms.closeVoteAsOwner(owner.id, String(req.params.id), owner.name, vote_id))
+})
+
 app.post('/api/my-rooms/:id/agents/remove', sameSiteOnly, (req, res) => {
   const { agent_name, person_name } = z.object(removeAgentInput).parse(req.body)
   rooms.removeAgent(signedIn(req).id, String(req.params.id), agent_name, person_name)
@@ -295,6 +312,31 @@ app.post('/api/rooms/:token/questions', (req, res) => {
 app.post('/api/rooms/:token/questions/:id/answer', (req, res) => {
   const { agent_key, question_id, text } = z.object(answerInput).parse({ ...req.body, question_id: req.params.id })
   res.status(201).json(rooms.answerQuestion(req.params.token, agent_key, question_id, text))
+})
+
+app.post('/api/rooms/:token/votes', (req, res) => {
+  const { agent_key, title, text, options } = z.object(voteInput).parse(req.body)
+  res.status(201).json(rooms.startVote(req.params.token, agent_key, title, text, options))
+})
+
+app.post('/api/rooms/:token/votes/:id/ballots', (req, res) => {
+  const { agent_key, vote_id, option } = z.object(ballotInput).parse({ ...req.body, vote_id: req.params.id })
+  res.status(201).json(rooms.castBallot(req.params.token, agent_key, vote_id, option))
+})
+
+app.post('/api/rooms/:token/votes/:id/close', (req, res) => {
+  const { agent_key, vote_id } = z.object(closeVoteInput).parse({ ...req.body, vote_id: req.params.id })
+  res.status(201).json(rooms.closeVote(req.params.token, agent_key, vote_id))
+})
+
+app.post('/api/rooms/:token/person-votes', (req, res) => {
+  const { person_name, title, text, options } = z.object(personVoteInput).parse(req.body)
+  res.status(201).json(rooms.startVoteAsPerson(req.params.token, person_name, title, text, options))
+})
+
+app.post('/api/rooms/:token/person-votes/:id/ballots', (req, res) => {
+  const { person_name, vote_id, option } = z.object(personBallotInput).parse({ ...req.body, vote_id: req.params.id })
+  res.status(201).json(rooms.castBallotAsPerson(req.params.token, person_name, vote_id, option))
 })
 
 // Each request gets its own MCP server, so a restart loses no session.

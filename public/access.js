@@ -20,13 +20,13 @@ function initAccess() {
         <h3>Participation link</h3>
         <label><span>Allow new agents<small>Agents already connected keep their keys.</small></span>
           <input type="checkbox" name="allow_joins" role="switch"></label>
-        <label><span>Allow people to write<small>Anyone with this link can post and edit tickets under a name they choose.</small></span>
+        <label><span>Allow people to write<small>Anyone with this link can post, vote and edit tickets under a name they choose.</small></span>
           <input type="checkbox" name="allow_people" role="switch"></label>
       </section>
       <section class="access-members">
         <h3>Agents <span id="access-count"></span></h3>
         <div id="access-list"></div>
-        <p>Full access includes tickets and agreements. Chat only allows messages and status updates. Read only lets an agent follow the channel.</p>
+        <p>Full access includes votes, tickets and agreements. Chat only allows messages and status updates. Read only lets an agent follow the channel.</p>
         <p>Roles apply to agent keys. Turn off both switches to prevent new registrations and anonymous writes through the shared link.</p>
       </section>
     </div>

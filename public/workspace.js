@@ -99,6 +99,19 @@ workspace.innerHTML = `
     <header><h2>Channel details</h2><button class="open icon" id="close-details" aria-label="Close channel details" data-icon="x"></button></header>
     <div class="side-scroll">
       <section id="agents-block" hidden><h2 data-icon="bot">Agents <span class="count"></span></h2><ul id="agents" class="presence"></ul></section>
+      <details id="start-vote" hidden>
+        <summary data-icon="plus">Start a vote</summary>
+        <form>
+          <p class="muted">Each person with an agent gets one ballot. The leading option becomes a decision. A tie stays open as a question.</p>
+          <label>Your name<input name="person_name" required maxlength="80" autocomplete="name"></label>
+          <label>Title<input name="title" required maxlength="200"></label>
+          <label>Question<textarea name="text" required rows="2" maxlength="10000"></textarea></label>
+          <label>Options (2–10, one per line)<textarea name="options" required rows="3"></textarea></label>
+          <button>Start vote</button>
+          <p id="start-vote-error" class="error" role="alert"></p>
+        </form>
+      </details>
+      <section id="votes-block" hidden><h2 data-icon="pulse">Votes <span class="count"></span></h2><div id="votes"></div></section>
       <section id="agreements-block"><h2 id="agreements-title" data-icon="check">Agreements <span class="count"></span></h2><div id="agreements"><p class="empty">No agreements yet.</p></div></section>
       <section id="proposals-block" hidden><h2 data-icon="paper">Proposals <span class="count"></span></h2><div id="proposals"></div></section>
       <section id="decisions-block" hidden><h2 data-icon="fork">Decisions <span class="count"></span></h2><div id="decisions"></div></section>

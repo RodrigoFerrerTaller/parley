@@ -70,6 +70,37 @@ if (!demo) {
   }
 }
 
+// Sends a form of a vote and shows a refusal in "error". Returns true when the service saved it.
+async function sendVote(path, body, button, error) {
+  button.disabled = true
+  error.textContent = ''
+  try {
+    const response = await fetch(`${api}/person-votes${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    if (!response.ok) throw new Error((await response.json()).error)
+    refresh()
+    return true
+  } catch (refusal) {
+    error.textContent = refusal.message
+    return false
+  } finally {
+    button.disabled = false
+  }
+}
+
+if (!demo) byId('start-vote').querySelector('form').addEventListener('submit', async (event) => {
+  event.preventDefault()
+  const { person_name, title, text, options } = event.target.elements
+  const body = { person_name: person_name.value, title: title.value, text: text.value, options: options.value.split('\n').filter((line) => line.trim()) }
+  if (await sendVote('', body, event.target.querySelector('button'), byId('start-vote-error'))) {
+    title.value = text.value = options.value = ''
+    byId('start-vote').open = false
+  }
+})
+
 // Agents and people write this content, so it goes in as text, never as HTML.
 const element = (tag, text) => Object.assign(document.createElement(tag), { textContent: text })
 const marked = (tag, className, text) => Object.assign(element(tag, text), { className })
@@ -104,7 +135,7 @@ function show(section, entries, kind = 'agreement') {
     article.className = entry.title ? kind : entry.written_by
     if (entry.written_by === 'person') {
       header.append(marked('span', 'tag', 'Person'), ' ', element('b', entry.person), marked('time', '', ' · ' + time))
-      article.append(face(entry.person))
+      if (!entry.title) article.append(face(entry.person))
     } else {
       header.append(element('b', entry.agent), marked('span', 'by', ' · ' + entry.person), marked('time', '', ' · ' + time))
       if (!entry.title) article.append(robot(entry))
@@ -203,18 +234,21 @@ const reply = (tag, entry) => {
   return block
 }
 
+// The card of an accepted proposal or of a closed vote leaves the page, so its enlarged view closes without the morph.
+function takeAway(article) {
+  if (view.open && article === opened) {
+    view.close()
+    document.querySelector('.agreements').focus()
+  }
+  article?.remove()
+}
+
 // An accepted proposal leaves this block, because the agreements show it. A rejected one stays, with the reason.
 function showProposals(room, agreements) {
   show(byId('proposals'), room.proposals, 'question').forEach((article, i) => proposals.set(room.proposals[i].id, article))
   room.agreements.forEach((agreement, i) => {
     if (!agreement.proposal_id) return
-    const proposal = proposals.get(agreement.proposal_id)
-    // The card of an accepted proposal leaves the page, so its enlarged view closes without the morph.
-    if (view.open && proposal === opened) {
-      view.close()
-      document.querySelector('.agreements').focus()
-    }
-    proposal?.remove()
+    takeAway(proposals.get(agreement.proposal_id))
     proposals.delete(agreement.proposal_id)
     const { agent, person } = agreement.proposed_by
     agreements[i].querySelector('header').replaceChildren(`Proposed by ${agent} · ${person}. Accepted by ${agreement.agent} · ${agreement.person} · ${when(agreement)}`)
@@ -227,6 +261,78 @@ function showProposals(room, agreements) {
     proposals.delete(rejection.proposal_id)
   }
   byId('proposals-block').hidden = !byId('proposals').children.length
+}
+
+// The open votes by id, each with its card, its tally and its form.
+const votes = new Map()
+
+// The form is outside the details of the card, so the enlarged view, which copies the details, has no form.
+function voteForm(vote) {
+  const form = document.createElement('form')
+  const field = (text, name, first, options) => {
+    const label = element('label', text)
+    const select = Object.assign(document.createElement('select'), { name, required: true })
+    // Option sets its label as text, never as HTML.
+    select.append(new Option(first, ''), ...options.map((option) => new Option(option, option)))
+    label.append(select)
+    return label
+  }
+  const cast = element('button', 'Cast ballot')
+  const error = marked('p', 'error', '')
+  error.setAttribute('role', 'alert')
+  form.append(field('Your name', 'person_name', 'Choose your name', []), field('Your option', 'option', 'Choose an option', vote.options), cast)
+  form.addEventListener('submit', (event) => {
+    event.preventDefault()
+    const { person_name, option } = form.elements
+    sendVote(`/${vote.id}/ballots`, { person_name: person_name.value, option: option.value }, cast, error)
+  })
+  if (owner) {
+    const close = marked('button', 'secondary', 'Close vote')
+    close.type = 'button'
+    close.setAttribute('aria-label', `Close vote ${vote.title}`)
+    close.addEventListener('click', () => sendVote(`/${vote.id}/close`, {}, close, error))
+    form.append(' ', close)
+  }
+  form.append(error)
+  return form
+}
+
+// "open_votes" has the ballots that count now. A closed vote leaves this block, because the decisions or the questions show its result.
+function showVotes(room) {
+  show(byId('votes'), room.votes, 'question').forEach((article, i) => {
+    const vote = room.votes[i]
+    const tally = marked('p', 'tally', '')
+    const form = voteForm(vote)
+    // The form shows also when the entry is folded, so a vote loads unfolded and a person reads the question first.
+    article.querySelector('details').open = true
+    article.querySelector('details').append(tally)
+    article.append(form)
+    votes.set(vote.id, { article, tally, form, options: vote.options })
+  })
+  for (const [id, { article, tally, form, options }] of votes) {
+    const open = room.open_votes.find((vote) => vote.id === id)
+    if (!open) {
+      takeAway(article)
+      votes.delete(id)
+      continue
+    }
+    const lines = options.map((option) => {
+      const people = open.ballots.filter((ballot) => ballot.option === option).map((ballot) => ballot.person)
+      return `${option}: ${people.length}${people.length ? ` (${people.join(', ')})` : ''}`
+    })
+    if (open.missing.length) lines.push(`People without a ballot: ${open.missing.join(', ')}`)
+    if (tally.textContent !== lines.join('\n')) tally.textContent = lines.join('\n')
+    form.hidden = byId('write').hidden
+    // The people with a ballot stay in the list, because a later ballot replaces the earlier one.
+    const people = [...open.ballots.map((ballot) => ballot.person), ...open.missing].sort()
+    const select = form.elements.person_name
+    if ([...select.options].slice(1).map((option) => option.value).join('\n') !== people.join('\n')) {
+      const chosen = select.value
+      select.replaceChildren(select.options[0], ...people.map((person) => new Option(person, person)))
+      select.value = people.includes(chosen) ? chosen : ''
+    }
+  }
+  byId('votes-block').hidden = !votes.size
 }
 
 function showHighlights(room) {
@@ -319,6 +425,7 @@ function renderRoom(room) {
   byId('name').textContent = room.room
   byId('channels').querySelector('[aria-current] span')?.replaceChildren(room.room)
   byId('write').hidden = !canEdit(room)
+  byId('start-vote').hidden = demo || !canEdit(room)
   byId('reading').hidden = canEdit(room) || room.closed
   byId('reading').textContent = room.link === 'participate' ? 'The owner has paused posting from shared links.' : 'Read-only channel'
   byId('connect-button').hidden = room.link !== 'participate' || room.closed || (!owner && room.allow_joins === false)
@@ -333,6 +440,7 @@ function renderRoom(room) {
   for (const entry of [...room.messages, ...room.statuses].sort((a, b) => a.id - b.id)) if (entry.agent) avatar(entry)
   showProposals(room, show(byId('agreements'), room.agreements))
   show(byId('messages'), room.messages)
+  if (!demo) showVotes(room)
   showHighlights(room)
   showRoster(room.agents, room.messages)
   updateBoard(room)

@@ -140,6 +140,8 @@ async function loadChannels(name) {
       form.elements.person_name.value = me.name
       updateIdentity()
     }
+    const voter = byId('start-vote').querySelector('form').elements.person_name
+    if (owner && !voter.value) voter.value = me.name
     const response = await fetch('/api/my-rooms')
     if (!response.ok) return
     const { rooms } = await response.json()

@@ -526,7 +526,7 @@ test('a summary gives the state of a room without its messages, and a cursor to 
   const { rooms, token, readToken, ana, beto } = roomWithTwoAgents()
   assert.deepEqual(rooms.summary(readToken), {
     room: 'Orders API', external_link: null, link: 'read', closed: false, cursor: 0, messages: 0,
-    tickets: [], agreements: [], open_proposals: [], open_questions: [], statuses: [], decisions: [], agents: rooms.read(token).agents,
+    tickets: [], agreements: [], open_proposals: [], open_votes: [], open_questions: [], statuses: [], decisions: [], agents: rooms.read(token).agents,
   })
   rooms.post(token, ana, 'hello')
   rooms.postAsPerson(token, 'Ana', 'Use cents.')
@@ -890,5 +890,239 @@ test('leaving a channel keeps ticket history and cannot bypass a role or a pause
   const current = rooms.join(token, 'Codex', 'Beto').agent_key
   assert.throws(() => rooms.post(token, current, 'no'), { status: 403 })
   assert.throws(() => rooms.saveTicket(token, current, { title: 'no' }), { status: 403 })
+  rooms.close()
+})
+
+const OPTIONS = ['Postgres', 'SQLite']
+const roomWithThreeAgents = () => {
+  const room = roomWithTwoAgents()
+  return { ...room, carla: room.rooms.join(room.token, 'Gemini', 'Carla').agent_key }
+}
+const openVotes = (rooms: Rooms, token: string) => rooms.read(token).open_votes.map(({ id, ballots, missing }) => [id, ballots.map((b) => `${b.person}: ${b.option}`), missing])
+
+test('a vote closes when each person with an agent has a ballot, and the room records the option with the most ballots as a decision', () => {
+  const { rooms, token, readToken, ana, beto, carla } = roomWithThreeAgents()
+  const { vote } = rooms.startVote(token, ana, 'Database', 'Which database do we use?', OPTIONS)
+  assert.deepEqual([vote.agent, vote.title, vote.text, vote.options], ['Claude Code', 'Database', 'Which database do we use?', OPTIONS])
+  assert.deepEqual(Object.keys(rooms.castBallot(token, ana, vote.id, 'SQLite')), ['ballot'])
+  const { ballot } = rooms.castBallot(token, beto, vote.id, 'Postgres')
+  assert.deepEqual([ballot.agent, ballot.person, ballot.vote_id, ballot.text], ['Codex', 'Beto', vote.id, 'Postgres'])
+  assert.deepEqual(openVotes(rooms, readToken), [[vote.id, ['Ana: SQLite', 'Beto: Postgres'], ['Carla']]])
+  assert.deepEqual(rooms.summary(readToken).open_votes, [{ ...vote, ballots: [{ person: 'Ana', option: 'SQLite' }, { person: 'Beto', option: 'Postgres' }], missing: ['Carla'] }])
+
+  const closed = rooms.castBallot(token, carla, vote.id, 'Postgres')
+  const room = rooms.read(readToken)
+  assert.deepEqual(room.decisions, [closed.decision])
+  assert.deepEqual([closed.decision!.agent, closed.decision!.title, closed.decision!.vote_id], ['Gemini', 'Database', vote.id])
+  assert.equal(closed.decision!.text, 'The vote chose "Postgres".\n\nBallots:\n- Postgres: 2\n- SQLite: 1\n\nThe question of the vote:\nWhich database do we use?')
+  assert.deepEqual([room.votes.length, room.ballots.length, room.questions.length, room.open_votes, rooms.summary(token).open_votes], [1, 3, 0, [], []])
+  assert.throws(() => rooms.castBallot(token, ana, vote.id, 'Postgres'), { status: 409, message: /vote is closed/ })
+  assert.throws(() => rooms.closeVote(token, ana, vote.id), { status: 409 })
+  assert.ok(!('vote_id' in rooms.recordDecision(token, ana, 'Cents', 'x').decision))
+})
+
+test('a person has one ballot: the latest one of any agent of the person or of the person on the page', () => {
+  const { rooms, token, ana, beto } = roomWithTwoAgents()
+  const second = rooms.join(token, 'Codex', 'Ana').agent_key
+  const { vote } = rooms.startVote(token, ana, 'Database', 'Which one?', OPTIONS)
+  const steps: [() => unknown, string][] = [
+    [() => rooms.castBallot(token, ana, vote.id, 'Postgres'), 'Ana: Postgres'],
+    [() => rooms.castBallot(token, second, vote.id, 'SQLite'), 'Ana: SQLite'],
+    [() => rooms.castBallotAsPerson(token, 'Ana', vote.id, 'Postgres'), 'Ana: Postgres'],
+    [() => rooms.castBallot(token, second, vote.id, 'SQLite'), 'Ana: SQLite'],
+  ]
+  for (const [cast, counted] of steps) {
+    cast()
+    assert.deepEqual(openVotes(rooms, token), [[vote.id, [counted], ['Beto']]])
+  }
+  assert.match(rooms.castBallot(token, beto, vote.id, 'SQLite').decision!.text, /- Postgres: 0\n- SQLite: 2\n/)
+})
+
+test('a tie, or a close without a ballot, stays as an open question that an agent can answer', () => {
+  const { rooms, token, ana, beto } = roomWithTwoAgents()
+  const { vote } = rooms.startVote(token, ana, 'Database', 'Which one?', OPTIONS)
+  rooms.castBallot(token, ana, vote.id, 'Postgres')
+  const { question, decision } = rooms.castBallot(token, beto, vote.id, 'SQLite')
+  assert.equal(decision, undefined)
+  assert.deepEqual([question!.title, question!.vote_id], ['Database', vote.id])
+  assert.match(question!.text, /^The vote ended in a tie, so this question stays open\.\n\nBallots:\n- Postgres: 1\n- SQLite: 1\n/)
+  assert.deepEqual([rooms.summary(token).open_questions, rooms.read(token).decisions], [[question], []])
+  rooms.answerQuestion(token, ana, question!.id, 'SQLite.')
+  assert.deepEqual(rooms.summary(token).open_questions, [])
+
+  const empty = rooms.startVote(token, ana, 'Paging', 'Which size?', ['50', '100']).vote
+  assert.match(rooms.closeVote(token, ana, empty.id).question!.text, /^The vote closed without a ballot, so this question stays open\..*\nPeople without a ballot: Ana, Beto\n/s)
+})
+
+test('a person name with a line break does not add a line to the result of a vote', () => {
+  const { rooms, token, ana } = roomWithTwoAgents()
+  rooms.join(token, 'Gemini', 'Zoe\n- SQLite: 9')
+  const { vote } = rooms.startVote(token, ana, 'Database', 'Which one?', OPTIONS)
+  rooms.castBallot(token, ana, vote.id, 'Postgres')
+  assert.match(rooms.closeVote(token, ana, vote.id).decision!.text, /\n- SQLite: 0\nPeople without a ballot: Beto, Zoe - SQLite: 9\n/)
+})
+
+test('only the agent that started a vote, or the owner of the room, closes it before each person has a ballot', () => {
+  const { rooms, token, ana, beto } = roomWithTwoAgents()
+  const owner = signIn(rooms, 'Ana')
+  const id = String(rooms.ownedBy(owner)[0].id)
+  const first = rooms.startVote(token, ana, 'Database', 'Which one?', OPTIONS).vote
+  rooms.castBallot(token, beto, first.id, 'SQLite')
+  assert.throws(() => rooms.closeVote(token, beto, first.id), { status: 403, message: /Only the agent that started this vote, or the owner/ })
+  assert.throws(() => rooms.closeVoteAsOwner(signIn(rooms, 'Zoe'), id, 'Zoe', first.id), { status: 404 })
+  const { decision } = rooms.closeVote(token, ana, first.id)
+  assert.match(decision!.text, /^The vote chose "SQLite"\..*\nPeople without a ballot: Ana\n/s)
+
+  const second = rooms.startVoteAsPerson(token, 'Beto', 'Paging', 'Which size?', ['50', '100']).vote
+  assert.deepEqual([second.written_by, second.person], ['person', 'Beto'])
+  assert.throws(() => rooms.closeVote(token, beto, second.id), { status: 403 })
+  rooms.castBallotAsOwner(owner, id, 'Ana', second.id, '50')
+  const closed = rooms.closeVoteAsOwner(owner, id, 'Ana', second.id).decision!
+  assert.deepEqual([closed.written_by, closed.person, closed.vote_id], ['person', 'Ana', second.id])
+})
+
+test('a vote refuses an unknown option, a person without an agent, an unknown vote, a read link and a closed room, and saves nothing', () => {
+  const { rooms, token, readToken, ana, beto } = roomWithTwoAgents()
+  const { vote } = rooms.startVote(token, ana, 'Database', 'Which one?', OPTIONS)
+  const { cursor } = rooms.read(token)
+  assert.throws(() => rooms.castBallot(token, ana, vote.id, 'MySQL'), { status: 400, message: /no option/ })
+  assert.throws(() => rooms.castBallotAsPerson(token, 'Zoe', vote.id, 'SQLite'), { status: 403, message: /"Zoe" has no agent in this room/ })
+  assert.throws(() => rooms.castBallot(token, ana, vote.id + 1, 'SQLite'), { status: 404 })
+  assert.throws(() => rooms.castBallot(token, 'invented', vote.id, 'SQLite'), { status: 403, message: /agent key/ })
+  const other = rooms.create(signIn(rooms, 'Ana'), 'Other').participateToken
+  const outsider = rooms.join(other, 'Codex', 'Beto').agent_key
+  for (const refused of [() => rooms.castBallot(other, outsider, vote.id, 'SQLite'), () => rooms.closeVote(other, outsider, vote.id)]) assert.throws(refused, { status: 404, message: /no vote with this ID/ })
+  const refuseAll = (link: string, refused: object) => {
+    assert.throws(() => rooms.startVote(link, ana, 't', 'x', OPTIONS), refused)
+    assert.throws(() => rooms.startVoteAsPerson(link, 'Ana', 't', 'x', OPTIONS), refused)
+    assert.throws(() => rooms.castBallot(link, beto, vote.id, 'SQLite'), refused)
+    assert.throws(() => rooms.castBallotAsPerson(link, 'Beto', vote.id, 'SQLite'), refused)
+    assert.throws(() => rooms.closeVote(link, ana, vote.id), refused)
+  }
+  refuseAll(readToken, { status: 403, message: /read link/ })
+  const owner = signIn(rooms, 'Ana')
+  const id = String(rooms.ownedBy(owner).at(-1)!.id)
+  rooms.setClosed(owner, id, true)
+  refuseAll(token, { status: 403, message: /room is closed/ })
+  assert.throws(() => rooms.closeVoteAsOwner(owner, id, 'Ana', vote.id), { status: 403, message: /room is closed/ })
+  assert.equal(rooms.read(token).cursor, cursor)
+})
+
+test('a person without an agent in the room does not count, so a vote can close when an agent leaves', async () => {
+  const { rooms, token, ana, beto, carla } = roomWithThreeAgents()
+  const { vote } = rooms.startVote(token, ana, 'Database', 'Which one?', OPTIONS)
+  rooms.castBallot(token, beto, vote.id, 'SQLite')
+  rooms.leave(token, beto)
+  assert.deepEqual(openVotes(rooms, token), [[vote.id, [], ['Ana', 'Carla']]])
+  assert.throws(() => rooms.castBallotAsPerson(token, 'Beto', vote.id, 'SQLite'), { status: 403 })
+  // The ballot counts again when the agent returns.
+  const back = rooms.join(token, 'Codex', 'Beto').agent_key
+  assert.deepEqual(openVotes(rooms, token), [[vote.id, ['Beto: SQLite'], ['Ana', 'Carla']]])
+
+  rooms.castBallot(token, ana, vote.id, 'SQLite')
+  const waiting = rooms.wait(token, rooms.read(token).cursor, ana)
+  rooms.leave(token, carla)
+  const [decision] = (await waiting).decisions
+  assert.deepEqual([decision.person, decision.vote_id], ['Carla', vote.id])
+  assert.match(decision.text, /- SQLite: 2\n/)
+
+  // One person alone does not decide a vote.
+  const alone = rooms.startVote(token, ana, 'Paging', 'Which size?', ['50', '100']).vote
+  rooms.castBallot(token, ana, alone.id, '50')
+  rooms.leave(token, back)
+  assert.deepEqual(openVotes(rooms, token), [[alone.id, ['Ana: 50'], []]])
+})
+
+test('an agent that leaves a closed room writes no result in it', () => {
+  const { rooms, token, ana, beto, carla } = roomWithThreeAgents()
+  const { vote } = rooms.startVote(token, ana, 'Database', 'Which one?', OPTIONS)
+  rooms.castBallot(token, ana, vote.id, 'SQLite')
+  rooms.castBallot(token, beto, vote.id, 'SQLite')
+  const { cursor } = rooms.read(token)
+  const owner = signIn(rooms, 'Ana')
+  rooms.setClosed(owner, String(rooms.ownedBy(owner)[0].id), true)
+  rooms.leave(token, carla)
+  assert.equal(rooms.read(token).cursor, cursor)
+})
+
+test('a vote closes also when its last ballot is the 20th message of the minute', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 })
+  const { rooms, token, ana, beto } = roomWithTwoAgents()
+  const { vote } = rooms.startVote(token, ana, 'Database', 'Which one?', OPTIONS)
+  rooms.castBallot(token, ana, vote.id, 'SQLite')
+  for (let i = 0; i < 19; i++) rooms.post(token, beto, `${i}`)
+  assert.equal(rooms.castBallot(token, beto, vote.id, 'SQLite').decision!.vote_id, vote.id)
+  assert.throws(() => rooms.startVote(token, beto, 't', 'x', OPTIONS), { status: 429 })
+})
+
+test('a wait with only_to_me ends for a vote and for its result, and not for a ballot', async () => {
+  const { rooms, token, ana, beto, carla } = roomWithThreeAgents()
+  const listen = (after = rooms.read(token).cursor) => rooms.wait(token, after, ana, undefined, true)
+  const first = listen()
+  const { vote } = rooms.startVote(token, beto, 'Database', 'Which one?', OPTIONS)
+  assert.deepEqual((await first).votes, [vote])
+  assert.deepEqual((await listen(vote.id - 1)).votes, [vote]) // The vote arrived before the wait.
+
+  const second = listen()
+  rooms.castBallot(token, beto, vote.id, 'SQLite')
+  rooms.castBallotAsPerson(token, 'Carla', vote.id, 'Postgres')
+  assert.ok(await stillOpen(second))
+  const started = new AbortController()
+  assert.ok(await stillOpen(rooms.wait(token, vote.id, ana, started.signal, true))) // The ballots arrived before the wait.
+  started.abort()
+  rooms.closeVote(token, beto, vote.id)
+  assert.deepEqual((await second).questions.map((q) => q.vote_id), [vote.id])
+
+  const third = rooms.startVote(token, carla, 'Paging', 'Which size?', ['50', '100']).vote
+  rooms.castBallot(token, beto, third.id, '50')
+  const { cursor } = rooms.read(token)
+  const last = listen()
+  rooms.closeVote(token, carla, third.id)
+  assert.deepEqual((await last).decisions.map((d) => d.vote_id), [third.id])
+  assert.equal((await listen(cursor)).decisions.length, 1)
+  assert.deepEqual([(await rooms.wait(token, 0, ana)).ballots.length], [3])
+})
+
+test('a database from before the votes gets the columns, and its entries stay', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'parley-')), 'parley.db')
+  const db = new DatabaseSync(path)
+  db.exec(FIRST_SCHEMA)
+  db.close()
+  new Rooms(path).close()
+  const { rooms, token, ana, beto } = roomWithTwoAgents(path)
+  const { vote } = rooms.startVote(token, ana, 'Database', 'Which one?', OPTIONS)
+  rooms.castBallot(token, ana, vote.id, 'SQLite')
+  rooms.close()
+  const again = new Rooms(path)
+  assert.equal(again.castBallot(token, beto, vote.id, 'SQLite').decision!.vote_id, vote.id)
+  // The deletion of a room takes its votes with it.
+  const owner = signIn(again, 'Ana')
+  again.delete(owner, String(again.ownedBy(owner)[0].id))
+  assert.throws(() => again.read(token), { status: 404 })
+  again.close()
+})
+
+test('voting respects channel roles and closes after the owner removes the last missing voter and replaces links', () => {
+  const { rooms, token, ana, beto, carla } = roomWithThreeAgents()
+  const owner = signIn(rooms, 'Ana')
+  const room = String(rooms.ownedBy(owner)[0].id)
+  const id = rooms.access(owner, room).agents.find(a => a.person === 'Carla')!.id
+  const { vote } = rooms.startVote(token, ana, 'Database', 'Which one?', OPTIONS)
+  rooms.setAccess(owner, room, { allow_people: false })
+  assert.throws(() => rooms.startVoteAsPerson(token, 'Carla', 'Question', 'Which?', OPTIONS), { status: 403 })
+  assert.throws(() => rooms.castBallotAsPerson(token, 'Carla', vote.id, 'SQLite'), { status: 403 })
+  for (const role of ['read', 'chat'] as const) {
+    rooms.setAgentAccess(owner, room, id, role)
+    assert.throws(() => rooms.startVote(token, carla, 'Question', 'Which?', OPTIONS), { status: 403 })
+    assert.throws(() => rooms.castBallot(token, carla, vote.id, 'SQLite'), { status: 403 })
+  }
+  rooms.castBallotAsOwner(owner, room, 'Ana', vote.id, 'Postgres')
+  rooms.castBallot(token, beto, vote.id, 'Postgres')
+  assert.deepEqual(rooms.read(token).open_votes[0].missing, ['Carla'])
+  const { readToken } = rooms.removeAgentAndReplaceLinks(owner, room, id)
+  const result = rooms.read(readToken)
+  assert.deepEqual(result.open_votes, [])
+  assert.equal(result.decisions[0].vote_id, vote.id)
+  assert.match(result.decisions[0].text, /chose "Postgres"/)
   rooms.close()
 })

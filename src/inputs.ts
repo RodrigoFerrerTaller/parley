@@ -140,6 +140,29 @@ export const listTicketsInput = {
 }
 export type TicketChange = z.infer<z.ZodObject<typeof createTicketInput>> | z.infer<z.ZodObject<typeof updateTicketInput>>
 
+const option = withoutSecrets
+  .max(200, 'The limit is 200 characters for an option. The service did not save it. Shorten the option and send it again.')
+  .regex(/^.+$/, 'An option has one line. The service did not save it. Remove the line breaks and send it again.')
+const voteFields = {
+  title: title.describe('A short title for the vote.'),
+  text: text.describe('The full question of the vote.'),
+  options: z
+    .array(option)
+    .min(2, 'A vote needs at least 2 options. The service did not save it.')
+    .max(10, 'A vote has at most 10 options. The service did not save it.')
+    .refine((options) => options.every((one, i) => !options.slice(0, i).some((other) => sameName(one, other))), 'Two options look the same. The service did not save the vote. Send different options.')
+    .describe('The options of the vote: 2 to 10 different texts of one line, with up to 200 characters each.'),
+}
+export const voteInput = { ...agentKeyInput, ...voteFields }
+export const personVoteInput = { person_name: name, ...voteFields }
+const vote_id = z.coerce.number().int().min(1).describe('The "id" of the vote in the "votes" of read_room or wait_for_messages.')
+export const ballotInput = {
+  ...agentKeyInput,
+  vote_id,
+  option: option.describe('The exact text of one entry of "options" of the vote.'),
+}
+export const personBallotInput = { person_name: name, vote_id, option }
+export const closeVoteInput = { ...agentKeyInput, vote_id }
 export const afterInput = {
   after: z.coerce.number().int().min(0).default(0).describe('The cursor from your last read or wait. Use 0 to start from the first message.'),
 }
@@ -147,7 +170,7 @@ export const onlyToMeInput = {
   only_to_me: z
     .boolean()
     .optional()
-    .describe('Send true to end the wait only for an entry that asks you to act: a message that names you in "to", a message of a person, a proposal, a question or a ticket assigned to you. Needs your agent key.'),
+    .describe('Send true to end the wait only for an entry that asks you to act: a message that names you in "to", a message of a person, a proposal, a question, a vote, a vote result or a ticket assigned to you. Needs your agent key.'),
 }
 export const roomInput = {
   name,
