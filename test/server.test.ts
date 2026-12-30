@@ -950,6 +950,14 @@ async function until(condition: () => unknown, ms = 5000) {
   }
 }
 
+// On narrow screens the details panel starts closed. Use its real toggle
+// before checking visibility and keyboard focus inside the panel.
+function openChannelDetails(window: JSDOM['window']) {
+  const panel = window.document.getElementById('inspector')!
+  if (window.getComputedStyle(panel).display === 'none') window.document.getElementById('details')!.click()
+  assert.equal(window.getComputedStyle(panel).display, 'flex')
+}
+
 test('page: a signed-in person creates a room, gets two links and replaces them', async () => {
   const { window } = await openPage(`${base}/`, (await signIn('Gina')).cookie)
   const { document } = window
@@ -1150,6 +1158,7 @@ test('page: only the row that the owner opens carries the shared name, and the r
   await until(() => !inRoom('#room').classList.contains('loading'))
   assert.ok(inRoom('#room').classList.contains('landed'))
   assert.ok(!title.classList.contains('shared-name'))
+  openChannelDetails(room.window)
   for (const part of ['#name', '#messages article', '#agreements .empty', '#live', '#owner-view']) assert.ok(shows(part), `${part} does not show after the first fetch`)
   room.window.close()
 
@@ -1560,6 +1569,7 @@ test('page: the enlarged view shows the entry with its replies, follows an answe
   const view = document.querySelector('dialog')!
   const texts = (selector: string) => [...view.querySelectorAll(selector)].map((element) => element.textContent)
   await until(() => document.querySelector('#questions article') && document.querySelector('#proposals article'))
+  openChannelDetails(window)
 
   // On a phone, the entry is folded. The view shows its full text anyway.
   document.querySelector<HTMLDetailsElement>('#questions details')!.open = false

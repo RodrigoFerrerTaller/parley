@@ -538,8 +538,9 @@ function initChat() {
   byId('menu').onclick = () => workspace.classList.add('menu-open')
   byId('close-menu').onclick = workspace.querySelector('.scrim').onclick = closeDrawers
   byId('details').onclick = () => {
-    if (workspace.classList.contains('board-open') || window.matchMedia?.('(max-width: 1050px)').matches) workspace.classList.toggle('details-open')
-    else workspace.classList.toggle('details-closed')
+    // The stylesheet decides when details are a drawer, including on the board.
+    const drawer = getComputedStyle(byId('inspector')).position === 'fixed'
+    workspace.classList.toggle(drawer ? 'details-open' : 'details-closed')
   }
   byId('close-details').onclick = byId('details').onclick
   byId('connect-button').onclick = () => byId(demo ? 'join' : 'setup-dialog').showModal()
