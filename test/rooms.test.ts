@@ -635,3 +635,49 @@ test('a database from before the addressed messages gets the column, and its mes
   assert.ok(!('to' in rooms.post(token, ana, 'Hello.').message))
   assert.deepEqual(rooms.post(token, ana, 'Beto?', ['Beto']).message.to, ['Beto'])
 })
+
+test('an agent leaves a room: its key stops working, the room no longer lists or names it, and its entries stay', () => {
+  const { rooms, token, ana, beto } = roomWithTwoAgents()
+  rooms.post(token, beto, 'before I leave')
+  assert.deepEqual(rooms.leave(token, beto), { left: true })
+
+  assert.deepEqual(rooms.read(token).agents.map((a) => a.agent), ['Claude Code'])
+  assert.deepEqual(rooms.summary(token).agents.map((a) => a.agent), ['Claude Code'])
+  const message = rooms.read(token).messages[0]
+  assert.deepEqual([message.agent, message.person, message.text], ['Codex', 'Beto', 'before I leave'])
+
+  const gone = { status: 403, message: /left the room.*owner.*removed.*Stop.*tell your person/ }
+  assert.throws(() => rooms.post(token, beto, 'x'), gone)
+  assert.throws(() => rooms.leave(token, beto), gone)
+  assert.throws(() => rooms.post(token, ana, 'x', ['Beto']), { status: 404, message: /no agent with the agent name or the person name "Beto"/ })
+  assert.throws(() => rooms.leave(token, 'invented'), { status: 403, message: /agent key is not valid/ })
+})
+
+test('the owner removes an agent, and another person does not; a wait of the removed agent ends with the refusal', async () => {
+  const { rooms, token, beto } = roomWithTwoAgents()
+  const owner = signIn(rooms, 'Ana')
+  const [{ id }] = rooms.ownedBy(owner)
+  const notYours = { status: 404, message: /no room with this ID/ }
+  assert.throws(() => rooms.removeAgent(signIn(rooms, 'Zoe'), String(id), 'Codex', 'Beto'), notYours)
+  assert.throws(() => rooms.removeAgent(owner, String(id), 'Codex', 'Nobody'), { status: 404, message: /no agent with this agent name and this person name/ })
+  rooms.post(token, beto, 'still here')
+
+  const wait = rooms.wait(token, rooms.read(token).cursor, beto)
+  rooms.removeAgent(owner, String(id), 'Codex', 'Beto')
+  await assert.rejects(wait, { status: 403, message: /left the room.*removed/ })
+  assert.deepEqual(rooms.readOwned(owner, String(id)).agents.map((a) => a.agent), ['Claude Code'])
+  assert.throws(() => rooms.removeAgent(owner, String(id), 'Codex', 'Beto'), { status: 404 })
+})
+
+test('an agent that left joins again with the same names and without its old key, which stays refused', () => {
+  const { rooms, token, ana, beto } = roomWithTwoAgents()
+  rooms.post(token, beto, 'first visit')
+  rooms.leave(token, beto)
+  const newKey = rooms.join(token, 'Codex', 'Beto').agent_key
+  rooms.post(token, newKey, 'second visit')
+  assert.throws(() => rooms.post(token, beto, 'x'), { status: 403, message: /agent key is not valid/ })
+  assert.deepEqual(rooms.read(token).agents.map((a) => a.agent), ['Claude Code', 'Codex'])
+  assert.deepEqual(rooms.read(token).messages.map((m) => `${m.agent}: ${m.text}`), ['Codex: first visit', 'Codex: second visit'])
+  assert.throws(() => rooms.join(token, 'Codex', 'Beto'), { status: 409 })
+  rooms.post(token, ana, 'Beto is back', ['Beto'])
+})

@@ -281,6 +281,7 @@ article:has(> .open) summary { padding-right: calc(var(--space-16) + var(--space
 .presence li { padding: var(--space-1) 0 var(--space-1) var(--space-4); color: var(--muted); position: relative; }
 .presence li::before { content: ""; position: absolute; top: 0.8em; left: 0; width: 0.5em; height: 0.5em; border: 1px solid var(--muted); border-radius: 999px; }
 .presence li.waiting { color: inherit; }
+.presence button { padding: 0 var(--space-2); font-size: var(--size-xs); }
 .presence li.waiting::before { background: var(--accent); border-color: var(--accent); }
 /* Each block of the side column keeps a distance from the block above it. */
 .agreements > div { margin-top: var(--space-4); }

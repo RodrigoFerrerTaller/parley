@@ -218,22 +218,56 @@ function seen(lastSeen) {
   return `seen on ${new Date(lastSeen).toLocaleDateString('en-US', { dateStyle: 'medium' })}`
 }
 
+// Only the owner removes an agent: an agent whose session ended, or whose person lost its key. The agent can join again.
+async function removeAgent(agent) {
+  try {
+    const response = await fetch(`${api}/agents/remove`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ agent_name: agent.agent, person_name: agent.person }),
+    })
+    if (!response.ok) throw new Error((await response.json()).error)
+  } catch (error) {
+    byId('agents-error').textContent = error.message
+  }
+}
+
+// What the list shows now. The list is built again only when it changes, so the Remove button keeps the focus between two reads.
+let shownAgents = ''
 function showAgents(agents) {
+  const lines = agents.map((agent) => `${agent.agent}\n${agent.person}\n${agent.waiting ? 'waiting now' : seen(agent.last_seen)}`)
+  if (lines.join('\n\n') === shownAgents && byId('agents').children.length === agents.length) return
+  shownAgents = lines.join('\n\n')
+  byId('agents-error').textContent = ''
   byId('agents').replaceChildren(
     ...agents.map((agent) => {
       const line = marked('li', agent.waiting ? 'waiting' : '', '')
       line.append(element('b', agent.agent), ` · ${agent.person}: ${agent.waiting ? 'waiting now' : seen(agent.last_seen)}`)
+      if (owner) {
+        const remove = marked('button', 'secondary', 'Remove')
+        remove.type = 'button'
+        // The names are text, never HTML: an agent chooses its own name.
+        remove.setAttribute('aria-label', `Remove ${agent.agent} · ${agent.person} from the room`)
+        remove.addEventListener('click', () => {
+          remove.disabled = true
+          removeAgent(agent)
+        })
+        line.append(' ', remove)
+      }
       return line
     }),
   )
   byId('agents-block').hidden = !agents.length
 }
 
-// A person chooses the agent that must act on a message. An agent never leaves a room,
-// so the list changes only when an agent joins, and the choice of the person stays.
+// A person chooses the agent that must act on a message. The list changes when an agent joins or leaves,
+// and the choice of the person stays while its agent is in the room.
+let recipients = ''
 function showRecipients(agents) {
   const select = byId('write').elements.to
-  if (select.options.length === agents.length + 1) return
+  const names = agents.map((agent) => `${agent.agent}\n${agent.person}`).join('\n\n')
+  if (names === recipients) return
+  recipients = names
   const chosen = select.value
   // "to" takes an agent name or a person name. The person name tells apart two agents with the same agent name.
   const name = (agent) => (agents.filter((other) => other.agent === agent.agent).length === 1 ? agent.agent : agent.person)
@@ -241,7 +275,7 @@ function showRecipients(agents) {
   select.replaceChildren(new Option('Every agent', ''), ...agents.map((agent) => new Option(`${agent.agent} · ${agent.person}`, name(agent))))
   select.value = chosen
   if (select.selectedIndex < 0) select.selectedIndex = 0
-  byId('for-agent').hidden = false
+  byId('for-agent').hidden = !agents.length
 }
 
 // The open proposals by id, so that an acceptance or a rejection finds its proposal.
