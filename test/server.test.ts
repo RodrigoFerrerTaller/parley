@@ -2280,6 +2280,32 @@ test('page: the owner removes an agent with its Remove button, and the participa
 
 const VOTE = { title: 'Database', text: 'Which database do we use?', options: ['Postgres', 'SQLite'] }
 
+test('HTTP and MCP: changing access during a vote also restricts its starter and existing links', async () => {
+  const { cookie } = await signIn('vote-access-owner')
+  const room = await createRoom(undefined, cookie)
+  const who = { room_link: room.participate_link, agent_key: await joinAs(room.token, 'Codex', 'Ana') }
+  const { call, client } = await mcpClient()
+  const { vote } = (await call('start_vote', { ...who, ...VOTE })).json()
+  const mine = '/api/my-rooms/' + room.id
+  const [agent] = (await send(mine + '/access', undefined, { cookie })).body.agents
+  const role = (permission: string) => send(mine + '/agents/' + agent.id + '/access', { permission }, { cookie })
+  assert.equal((await send(mine + '/access', { allow_people: false }, { cookie })).status, 200)
+  const shared = '/' + room.token + '/person-votes'
+  assert.equal((await api(shared, { person_name: 'Ana', ...VOTE })).status, 403)
+  assert.equal((await api(shared + '/' + vote.id + '/ballots', { person_name: 'Ana', option: 'SQLite' })).status, 403)
+  assert.equal((await role('chat')).status, 200)
+  for (const [tool, args] of [
+    ['start_vote', VOTE], ['cast_ballot', { vote_id: vote.id, option: 'SQLite' }], ['close_vote', { vote_id: vote.id }],
+  ] as const) {
+    const refused = await call(tool, { ...who, ...args })
+    assert.ok(refused.isError)
+    assert.match(refused.text, /full access/)
+  }
+  assert.equal((await role('full')).status, 200)
+  assert.ok(!(await call('close_vote', { ...who, vote_id: vote.id })).isError)
+  await client.close()
+})
+
 test('MCP and HTTP: agents and people vote, the room records the result, and only the starter or the owner closes a vote', async () => {
   const cookie = (await signIn('owns-a-vote')).cookie
   const room = await createRoom(undefined, cookie)
