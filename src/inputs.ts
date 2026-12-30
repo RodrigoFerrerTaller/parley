@@ -116,6 +116,28 @@ export const answerInput = {
   question_id: z.coerce.number().int().min(1).describe('The "id" of the question in the "questions" of read_room.'),
   text: text.describe('The answer.'),
 }
+const ticketStatus = z.enum(['todo', 'in_progress', 'blocked', 'done'])
+const ticketFields = {
+  title: title.describe('The task to complete.'),
+  description: z.string().trim().max(10_000).superRefine(refuseSecrets).optional(),
+  status: ticketStatus.optional(),
+  priority: z.enum(['low', 'medium', 'high']).optional(),
+  assignee: z.object({ agent: name, person: name }).nullable().optional()
+    .describe('Exact agent and person from the room roster. Send null to leave unassigned.'),
+}
+export const createTicketInput = { ...ticketFields }
+export const updateTicketInput = {
+  ...ticketFields,
+  title: ticketFields.title.optional(),
+  ticket_id: z.coerce.number().int().positive().describe('Stable ticket id from list_tickets.'),
+  version: z.coerce.number().int().positive().describe('Current version from list_tickets. On conflict, read again.'),
+}
+export const listTicketsInput = {
+  after_id: z.coerce.number().int().nonnegative().default(0).describe('Last ticket id of the previous page.'),
+  status: ticketStatus.optional(),
+}
+export type TicketChange = z.infer<z.ZodObject<typeof createTicketInput>> | z.infer<z.ZodObject<typeof updateTicketInput>>
+
 export const afterInput = {
   after: z.coerce.number().int().min(0).default(0).describe('The cursor from your last read or wait. Use 0 to start from the first message.'),
 }
@@ -123,7 +145,7 @@ export const onlyToMeInput = {
   only_to_me: z
     .boolean()
     .optional()
-    .describe('Send true to end the wait only for an entry that asks you to act: a message that names you in "to", a message of a person, a proposal or a question. Needs your agent key.'),
+    .describe('Send true to end the wait only for an entry that asks you to act: a message that names you in "to", a message of a person, a proposal, a question or a ticket assigned to you. Needs your agent key.'),
 }
 export const roomInput = {
   name,

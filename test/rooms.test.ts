@@ -358,7 +358,7 @@ test('only an agent with a key of the room records highlights, and they count to
   }
   assert.throws(() => rooms.postStatus(readToken, ana, 'x'), { status: 403, message: /read link/ })
   for (let i = 0; i < 20; i++) rooms.postStatus(token, ana, `${i}`)
-  assert.throws(() => rooms.recordDecision(token, ana, 't', 'x'), { status: 429, message: /Agreements and highlights count as messages/ })
+  assert.throws(() => rooms.recordDecision(token, ana, 't', 'x'), { status: 429, message: /Agreements, tickets and highlights count as messages/ })
 })
 
 test('a database from before the highlights gets the column for answers', () => {
@@ -526,7 +526,7 @@ test('a summary gives the state of a room without its messages, and a cursor to 
   const { rooms, token, readToken, ana, beto } = roomWithTwoAgents()
   assert.deepEqual(rooms.summary(readToken), {
     room: 'Orders API', external_link: null, link: 'read', closed: false, cursor: 0, messages: 0,
-    agreements: [], open_proposals: [], open_questions: [], statuses: [], decisions: [], agents: rooms.read(token).agents,
+    tickets: [], agreements: [], open_proposals: [], open_questions: [], statuses: [], decisions: [], agents: rooms.read(token).agents,
   })
   rooms.post(token, ana, 'hello')
   rooms.postAsPerson(token, 'Ana', 'Use cents.')
@@ -634,4 +634,186 @@ test('a database from before the addressed messages gets the column, and its mes
   const { rooms, token, ana } = roomWithTwoAgents(path)
   assert.ok(!('to' in rooms.post(token, ana, 'Hello.').message))
   assert.deepEqual(rooms.post(token, ana, 'Beto?', ['Beto']).message.to, ['Beto'])
+})
+
+test('inline mentions route messages between agents and from the web, preserving explicit recipients', async () => {
+  const { rooms, token, readToken, ana, beto } = roomWithTwoAgents(':memory:')
+  const next = rooms.wait(token, 0, beto, undefined, true)
+  const sent = rooms.post(token, ana, 'Can you review this, @codex? @Beto, @Beto')
+  assert.deepEqual(sent.message.to, ['Codex', 'Beto'])
+  assert.deepEqual(sent.named_agents?.map((agent) => agent.person), ['Beto'])
+  assert.equal(sent.named_agents?.[0].waiting, true)
+  assert.deepEqual((await next).messages[0].to, ['Codex', 'Beto'])
+  rooms.join(token, 'Claude', 'Carla')
+  rooms.join(token, 'Codex', 'David')
+  assert.deepEqual(rooms.postAsPerson(token, 'Eva', '@Claude Code and @David.').message.to, ['Claude Code', 'David'])
+  assert.deepEqual(rooms.post(token, beto, '@Ana, thanks', ['Carla']).message.to, ['Carla'])
+  assert.equal(rooms.post(token, beto, '@all', []).message.to, undefined)
+  assert.deepEqual(rooms.post(token, ana, '@all').message.to, ['all'])
+  assert.deepEqual(rooms.read(readToken, 0).messages[1].to, ['Claude Code', 'David'])
+  rooms.close()
+})
+
+test('code, email, URLs and partial names do not address an agent', () => {
+  const { rooms, token, ana } = roomWithTwoAgents(':memory:')
+  for (const text of ['a@Codex (@Codex.com) https://x/@Codex', '@Codex-dev @codexify @unknown', '`@Codex`', '```js\n@Codex\n```']) {
+    assert.equal(rooms.post(token, ana, text).message.to, undefined)
+  }
+  rooms.close()
+})
+
+test('a board keeps ticket versions in the cursor and only the latest version in each column', async () => {
+  const { rooms, token, readToken, ana, beto } = roomWithTwoAgents()
+  const { ticket } = rooms.saveTicket(token, ana, { title: 'Orders', description: 'Use cents' })
+  assert.deepEqual(ticket.assignee, { agent: 'Claude Code', person: 'Ana' })
+  assert.equal(ticket.status, 'todo')
+  assert.equal(ticket.priority, 'medium')
+  const waiting = rooms.wait(token, ticket.version, beto, undefined, true)
+  const other = rooms.join(token, 'Codex', 'Maya').agent_key
+  const unaffected = rooms.wait(token, ticket.version, other, undefined, true)
+  const { ticket: moved } = rooms.saveTicket(token, ana, {
+    ticket_id: ticket.id, version: ticket.version, status: 'in_progress', assignee: { agent: 'Codex', person: 'Beto' },
+  })
+  assert.deepEqual((await waiting).tickets, [moved])
+  assert.equal(rooms.read(token).agents.find(agent => agent.person === 'Maya')!.waiting, true)
+  assert.deepEqual((await rooms.wait(token, ticket.version, beto, undefined, true)).tickets, [moved])
+  rooms.endWaits()
+  assert.equal((await unaffected).status, 'nothing_new')
+  assert.throws(() => rooms.saveTicket(token, ana, { ticket_id: ticket.id, version: ticket.version, status: 'done' }), { status: 409 })
+  const { ticket: done } = rooms.saveTicket(token, beto, { ticket_id: ticket.id, version: moved.version, status: 'done' })
+  assert.equal(done.description, ticket.description)
+  assert.deepEqual(done.updated_by, moved.assignee)
+  assert.deepEqual(rooms.read(readToken).tickets, [ticket, moved, done])
+  assert.deepEqual(rooms.read(readToken).messages, [])
+  assert.deepEqual(rooms.listTickets(readToken, 0, 'in_progress'), { tickets: [], more: false })
+  assert.deepEqual(rooms.listTickets(readToken, 0, 'done').tickets, [done])
+  assert.deepEqual(rooms.summary(token).tickets, [done])
+  assert.equal(rooms.summary(token).cursor, done.version)
+  rooms.close()
+})
+
+test('board changes enforce channel, agent, owner, closed and read-only boundaries and survive a restart', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'parley-board-')), 'rooms.db')
+  const { rooms, token, readToken, ana } = roomWithTwoAgents(path)
+  const ownerId = signIn(rooms, 'Ana')
+  const roomId = String(rooms.ownedBy(ownerId)[0].id)
+  const { participateToken: other } = rooms.create(ownerId, 'Other')
+  const otherKey = rooms.join(other, 'Codex', 'Carla').agent_key
+  const { ticket } = rooms.savePersonTicket({ ownerId, roomId }, 'Ana', { title: 'Review' })
+  assert.equal(ticket.assignee, null)
+  const change = { ticket_id: ticket.id, version: ticket.version, priority: 'high' as const }
+  assert.throws(() => rooms.saveTicket(readToken, ana, change), { status: 403 })
+  assert.throws(() => rooms.savePersonTicket(readToken, 'Ana', change), { status: 403 })
+  assert.throws(() => rooms.saveTicket(token, otherKey, change), { status: 403 })
+  assert.throws(() => rooms.saveTicket(other, otherKey, change), { status: 404 })
+  assert.throws(() => rooms.saveTicket(token, ana, { ...change, assignee: { agent: 'Codex', person: 'Carla' } }), { status: 404 })
+  assert.throws(() => rooms.savePersonTicket({ ownerId: ownerId + 1, roomId }, 'Ana', change), { status: 404 })
+  assert.throws(() => rooms.saveTicket(token, ana, { ticket_id: ticket.id, version: ticket.version }), { status: 400 })
+  const { ticket: latest } = rooms.saveTicket(token, ana, change)
+  rooms.setClosed(ownerId, roomId, true)
+  assert.throws(() => rooms.saveTicket(token, ana, { title: 'Blocked' }), { status: 403 })
+  assert.throws(() => rooms.savePersonTicket(token, 'Ana', { title: 'Blocked' }), { status: 403 })
+  rooms.close()
+  const restarted = new Rooms(path)
+  assert.deepEqual(restarted.listTickets(readToken).tickets, [latest])
+  restarted.delete(ownerId, roomId)
+  assert.throws(() => restarted.listTickets(readToken), { status: 404 })
+  restarted.close()
+})
+
+test('list_tickets paginates by stable ticket id even when a ticket on the first page changes', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 })
+  const { rooms, token, ana } = roomWithTwoAgents()
+  for (let i = 0; i < 202; i++) {
+    rooms.saveTicket(token, ana, { title: 'Task ' + i })
+    t.mock.timers.tick(4000)
+  }
+  const { tickets, more } = rooms.listTickets(token)
+  assert.equal(tickets.length, 200)
+  assert.ok(more)
+  rooms.saveTicket(token, ana, { ticket_id: tickets[0].id, version: tickets[0].version, status: 'blocked' })
+  const rest = rooms.listTickets(token, tickets.at(-1)!.id)
+  assert.deepEqual(rest.tickets.map(ticket => ticket.title), ['Task 200', 'Task 201'])
+  assert.ok(!rest.more)
+  rooms.close()
+})
+
+test('agent roles constrain every write, persist after rejoin and restart and do not affect other agents', async () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'parley-access-')), 'rooms.db')
+  const { rooms, token, readToken, ana, beto } = roomWithTwoAgents(path)
+  const owner = signIn(rooms, 'Ana')
+  const id = String(rooms.ownedBy(owner)[0].id)
+  const roster = rooms.access(owner, id)
+  assert.deepEqual(roster.agents.map(a => a.permission), ['full', 'full'])
+  const agentId = roster.agents[0].id
+  rooms.setAgentAccess(owner, id, agentId, 'chat')
+  const proposal = rooms.proposeAgreement(token, beto, 'Order', 'Contract').proposal
+  const question = rooms.askQuestion(token, beto, 'Currency', 'Which?').question
+  rooms.post(token, ana, 'OK')
+  rooms.postStatus(token, ana, 'Reviewing')
+  const before = rooms.read(readToken)
+  for (const attempt of [
+    () => rooms.saveTicket(token, ana, { title: 'Orders' }),
+    () => rooms.recordAgreement(token, ana, 'Price', 'Use cents'),
+    () => rooms.proposeAgreement(token, ana, 'Price', 'Use cents'),
+    () => rooms.acceptProposal(token, ana, proposal.id),
+    () => rooms.rejectProposal(token, ana, proposal.id, 'Dollars'),
+    () => rooms.recordDecision(token, ana, 'Prices', 'Use euros'),
+    () => rooms.askQuestion(token, ana, 'Price', 'What?'),
+    () => rooms.answerQuestion(token, ana, question.id, 'Euros'),
+  ]) assert.throws(attempt, { status: 403 })
+  assert.deepEqual(rooms.read(readToken), before)
+  rooms.setAgentAccess(owner, id, agentId, 'read')
+  rooms.setAccess(owner, id, { allow_joins: false, allow_people: false })
+  const key = rooms.join(token, 'Claude Code', 'Ana', ana).agent_key
+  assert.throws(() => rooms.join(token, 'Codex', 'David'), { status: 403 })
+  assert.throws(() => rooms.postAsPerson(token, 'David', 'hello'), { status: 403 })
+  assert.throws(() => rooms.savePersonTicket(token, 'David', { title: 'Task' }), { status: 403 })
+  rooms.postAsOwner(owner, id, 'Ana', 'Update')
+  const task = rooms.savePersonTicket({ ownerId: owner, roomId: id }, 'Ana', { title: 'Task' })
+  assert.ok(task.ticket)
+  rooms.close()
+  const again = new Rooms(path)
+  assert.equal(again.access(owner, id).allow_joins, false)
+  assert.equal(again.access(owner, id).allow_people, false)
+  assert.throws(() => again.post(token, key, 'hello'), { status: 403 })
+  assert.throws(() => again.postStatus(token, key, 'no'), { status: 403 })
+  await assert.rejects(again.postAndWait(token, key, 'no', 0), { status: 403 })
+  assert.equal((await again.wait(token, 0, key)).status, 'new')
+  again.saveTicket(token, beto, { title: 'Task' })
+  again.setAgentAccess(owner, id, agentId, 'full')
+  again.saveTicket(token, key, { title: 'Restored' })
+  again.close()
+})
+
+test('removal rotates both links, ends active waits, preserves history and keeps other agent keys valid', async () => {
+  const { rooms, token, readToken, ana, beto } = roomWithTwoAgents()
+  const owner = signIn(rooms, 'Ana')
+  const room = String(rooms.ownedBy(owner)[0].id)
+  const id = rooms.access(owner, room).agents[0].id
+  rooms.post(token, ana, 'Original')
+  const { ticket } = rooms.saveTicket(token, ana, { title: 'Orders' })
+  const cursor = rooms.read(token).cursor
+  const waiting = rooms.wait(token, cursor, ana, undefined, true)
+  const watching = rooms.wait(readToken, cursor)
+  const replacement = rooms.removeAgent(owner, room, id)
+  const next = replacement.participateToken
+  await Promise.all([waiting, watching].map(wait => assert.rejects(wait, { status: 404 })))
+  for (const old of [token, readToken]) assert.throws(() => rooms.read(old), { status: 404 })
+  assert.throws(() => rooms.post(next, ana, 'x'), { status: 403 })
+  assert.throws(() => rooms.join(next, 'Claude Code', 'Ana', ana), { status: 403 })
+  assert.throws(() => rooms.join(next, 'Claude Code', 'Ana'), { status: 403 })
+  assert.throws(() => rooms.removeAgent(owner, room, id), { status: 404 })
+  assert.throws(() => rooms.setAgentAccess(owner, room, id, 'full'), { status: 404 })
+  assert.throws(() => rooms.post(next, beto, 'x', ['Ana']), { status: 404 })
+  assert.throws(() => rooms.saveTicket(next, beto, { title: 'Task', assignee: ticket.assignee }), { status: 404 })
+  const view = rooms.read(replacement.readToken)
+  assert.deepEqual(view.agents.map(agent => agent.person), ['Beto'])
+  assert.equal(view.messages[0].text, 'Original')
+  assert.deepEqual(view.tickets, [ticket])
+  const moved = rooms.saveTicket(next, beto, { ticket_id: ticket.id, version: ticket.version, assignee: null })
+  assert.equal(moved.ticket.assignee, null)
+  rooms.post(next, beto, 'Still here')
+  rooms.delete(owner, room)
+  rooms.close()
 })

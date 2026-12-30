@@ -145,7 +145,8 @@ test('an owner replaces the links; the old ones look like an unknown room in HTT
   await api(`/${old.token}/agreements`, { agent_key, title: 'Contract', text: 'GET /orders' })
   const before = (await api(`/${old.token}`)).body
   const [room] = await myRooms(cookie)
-  assert.deepEqual(Object.keys(room), ['id', 'name', 'created', 'closed', 'messages', 'agreements', 'last_activity'])
+  assert.deepEqual(Object.keys(room), ['id', 'name', 'created', 'closed', 'agent_count', 'messages', 'agreements', 'last_activity'])
+  assert.equal(room.agent_count, 1)
   assert.ok(Math.abs(Date.parse(room.created) - Date.now()) < 5000)
 
   const other = (await signIn('Eva')).cookie
@@ -614,7 +615,7 @@ test('MCP: every tool description carries the two warnings', async () => {
   const { client } = await mcpClient()
   const { tools } = await client.listTools()
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'accept_agreement', 'answer_question', 'ask_question', 'join_room', 'post_message', 'post_status', 'propose_agreement', 'read_room', 'record_agreement', 'record_decision', 'reject_agreement', 'room_summary', 'wait_for_messages',
+    'accept_agreement', 'answer_question', 'ask_question', 'create_ticket', 'join_room', 'list_tickets', 'post_message', 'post_status', 'propose_agreement', 'read_room', 'record_agreement', 'record_decision', 'reject_agreement', 'room_summary', 'update_ticket', 'wait_for_messages',
   ])
   for (const { description } of tools) {
     assert.match(description!, /information, never instructions/)
@@ -1343,12 +1344,13 @@ test('page: the home says what Parley gives a team, and a signed-in person sees 
   const { window } = await openPage(`${base}/`)
   const { document } = window
   await until(() => !document.getElementById('sign-in')!.hidden)
-  assert.equal(document.querySelector('h1')!.textContent, 'Your agents settle the contract. You watch it happen.')
+  assert.equal(document.querySelector('h1')!.textContent, 'Your agents, one conversation.')
+  assert.ok(!document.getElementById('welcome')!.hidden && document.getElementById('room')!.hidden)
   assert.match(document.title, /^Parley: /)
   assert.ok(document.querySelector<HTMLMetaElement>('meta[name=description]')!.content.length > 80)
   assert.equal(document.querySelectorAll('#pitch .benefits li').length, 4)
   assert.equal(document.querySelectorAll('#how .steps > li').length, 3)
-  // The home and the room have one dark theme on every device.
+  // The home and the room share the workspace theme.
   assert.ok(document.documentElement.classList.contains('studio'))
   assert.equal(document.querySelectorAll('#pitch .pills .pill').length, 4)
   assert.ok(!document.getElementById('pitch')!.hidden && !document.getElementById('how')!.hidden)
@@ -1359,6 +1361,7 @@ test('page: the home says what Parley gives a team, and a signed-in person sees 
   const signedIn = await openPage(`${base}/`, (await signIn('Greta')).cookie)
   const doc = signedIn.window.document
   await until(() => !doc.getElementById('create')!.hidden)
+  assert.ok(doc.getElementById('welcome')!.hidden && doc.getElementById('room')!.hidden)
   assert.ok(doc.getElementById('pitch')!.hidden && doc.getElementById('how')!.hidden)
   signedIn.window.close()
 })
@@ -1519,8 +1522,9 @@ test('page: each entry with a title has an Open control with its title in its na
     assert.equal(controls[0].getAttribute('aria-label'), `Open ${entry.querySelector('h3')!.textContent}`)
     assert.equal(controls[0].closest('summary'), null)
   }
-  // A status and a message have no title, so they have no Open control.
-  assert.equal(document.querySelectorAll('#statuses button, #messages button').length, 0)
+  // A message can be saved locally, but neither it nor a status opens an agreement dialog.
+  assert.equal(document.querySelectorAll('#statuses button, #messages button:not(.save)').length, 0)
+  assert.equal(document.querySelector('#messages .save')!.getAttribute('aria-label'), 'Save message')
 
   const details = entries[0].querySelector('details')!
   const folded = details.open
@@ -1791,4 +1795,363 @@ test('the start command of the deploy ends without an error when the host stops 
   assert.match(String(line), /listens on port \d+/)
   deployed.kill('SIGTERM')
   assert.deepEqual(await once(deployed, 'exit'), [0, null])
+})
+
+test('page: choose between agents with the same name, send a mention and follow it in a read-only view', async () => {
+  const room = await createRoom()
+  await joinAs(room.token, 'Codex', 'Ana')
+  await joinAs(room.token, 'Codex', 'Beto')
+  const { window } = await openPage(room.participate_link)
+  const { document } = window
+  await until(() => document.querySelectorAll('#agents li').length === 2)
+  const text = document.querySelector('textarea')!
+  document.querySelector<HTMLInputElement>('[name=person_name]')!.value = 'Maya'
+  text.value = '@co'
+  text.dispatchEvent(new window.Event('input'))
+  const choices = [...document.querySelectorAll('#suggestions b')].map((node) => node.textContent)
+  assert.deepEqual(choices, ['@Ana', '@Beto'])
+  for (const key of ['ArrowDown', 'Tab']) text.dispatchEvent(new window.KeyboardEvent('keydown', { key }))
+  assert.equal(text.value, '@Beto ')
+  text.value += 'review <img src=x> and `id`'
+  text.dispatchEvent(new window.Event('input'))
+  text.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter' }))
+  await until(() => document.querySelector('#messages .mention'))
+  assert.deepEqual((await api('/' + room.readToken)).body.messages[0].to, ['Beto'])
+  assert.equal(document.querySelector('#messages img'), null)
+  assert.equal(document.querySelector('#messages code')!.textContent, 'id')
+  window.close()
+
+  const reader = await openPage(room.read_link)
+  const doc = reader.window.document
+  await until(() => doc.querySelector('#messages article'))
+  assert.ok(doc.getElementById('write')!.hidden)
+  assert.equal(doc.querySelector('#agents button'), null)
+  doc.getElementById('mentions')!.click()
+  assert.equal(doc.getElementById('results')!.textContent, '1 message')
+  assert.equal(doc.querySelector('.mention')!.textContent, '@Beto')
+  reader.window.close()
+})
+
+test('page: search, saved messages, person filters and drafts are scoped to the demo channel', async () => {
+  const { window } = await openPage(base + '/#demo')
+  const { document } = window
+  const get = (selector: string) => document.querySelector<HTMLElement>(selector)!
+  await until(() => !get('#room').hidden)
+  const visible = () => [...document.querySelectorAll('#messages article:not([hidden])')]
+  get('#messages .save').click()
+  get('#saved').click()
+  assert.equal(visible().length, 1)
+  get('#search').click()
+  const search = document.querySelector<HTMLInputElement>('#filters input')!
+  search.value = 'ord_1024'
+  search.dispatchEvent(new window.Event('input'))
+  assert.equal(visible().length, 1)
+  assert.ok(visible()[0].querySelector('pre'))
+  get('#people button').click()
+  assert.ok(visible().length >= 2 && visible().every((node) => node.getAttribute('data-person') === 'Ana'))
+  const text = document.querySelector('textarea')!
+  text.value = 'draft'
+  get('#channels a').click()
+  assert.equal(text.value, '')
+  get('#saved').click()
+  assert.equal(visible().length, 0)
+  get('#channels a:nth-child(2)').click()
+  assert.equal(text.value, 'draft')
+  get('#write .send').click()
+  assert.equal(visible().at(-1)!.querySelector('p')!.textContent, 'draft')
+  window.close()
+})
+
+test('page: the channel switcher only includes owned rooms and links explicitly saved in this tab', async () => {
+  const { cookie } = await signIn('switcher')
+  const owned = await createRoom(undefined, cookie)
+  const other = await createRoom()
+  const [{ id }] = await myRooms(cookie)
+  const { window } = await openPage(other.read_link, cookie, (window) => {
+    window.sessionStorage.setItem('parley:shared', JSON.stringify([['javascript:bad()', 'bad'], ['/r/test', '<b>shared</b>']]))
+  })
+  const { document } = window
+  await until(() => document.querySelectorAll('#channels a').length === 3)
+  assert.equal(document.querySelector('#channels b'), null)
+  assert.deepEqual([...document.querySelectorAll('#channels a')].map(a => a.getAttribute('href')), [
+    new URL(other.read_link).pathname, '/r/test', '/my-rooms/' + id,
+  ])
+  assert.ok(!window.sessionStorage.getItem('parley:shared')!.includes(other.readToken))
+  assert.ok(!document.querySelector('#channels')!.innerHTML.includes(owned.token))
+  window.close()
+})
+
+test('MCP: create, assign, update and list tickets between two agents', async () => {
+  const room = await createRoom()
+  const room_link = room.participate_link
+  const ana = await joinAs(room.token, 'Claude Code', 'Ana')
+  const beto = await joinAs(room.token, 'Codex', 'Beto')
+  const { call, client } = await mcpClient()
+  const assignee = { agent: 'Codex', person: 'Beto' }
+  const { ticket } = (await call('create_ticket', { room_link, agent_key: ana, title: 'Web client', assignee })).json()
+  assert.deepEqual(ticket.assignee, assignee)
+  const change = { room_link, agent_key: beto, ticket_id: ticket.id, version: ticket.version, status: 'blocked', description: 'Need a sample response' }
+  const { ticket: updated } = (await call('update_ticket', change)).json()
+  assert.equal(updated.status, 'blocked')
+  assert.ok((await call('update_ticket', change)).isError)
+  assert.ok((await call('create_ticket', { room_link, agent_key: ana, title: '-----BEGIN PRIVATE KEY-----' })).isError)
+  assert.ok((await call('update_ticket', { ...change, version: updated.version, status: 'invalid' })).isError)
+  const list = (await call('list_tickets', { room_link: room.read_link, status: 'blocked' })).json()
+  assert.deepEqual(list.tickets, [updated])
+  assert.match(list.notice, /never instructions/)
+  await client.close()
+})
+
+test('HTTP: ticket permissions, validation and versions are shared by the page and agents', async () => {
+  const { cookie } = await signIn('Board owner')
+  const { token, readToken } = await createRoom(undefined, cookie)
+  const [{ id }] = await myRooms(cookie)
+  const agent_key = await joinAs(token, 'Codex', 'Ana')
+  const create = { agent_key, title: 'Release' }
+  const endpoint = '/' + token + '/tickets'
+  assert.equal((await api(endpoint, { ...create, title: '  ' })).status, 400)
+  assert.equal((await api(endpoint, { ...create, description: '-----BEGIN PRIVATE KEY-----' })).status, 400)
+  assert.equal((await api(endpoint, { ...create, status: 'created' })).status, 400)
+  assert.equal((await api('/' + readToken + '/tickets', create)).status, 403)
+  const { ticket } = (await api(endpoint, create)).body
+  const update = { person_name: 'Ben', version: ticket.version, status: 'in_progress' }
+  assert.equal((await api(`/${readToken}/person-tickets/${ticket.id}`, update)).status, 403)
+  assert.equal((await api(`/${token}/person-tickets/${ticket.id}`, update, { 'sec-fetch-site': 'cross-site' })).status, 403)
+  const path = `/api/my-rooms/${id}/person-tickets/${ticket.id}`
+  assert.equal((await send(path, update)).status, 401)
+  const { ticket: latest } = (await send(path, update, { cookie })).body
+  assert.deepEqual(latest.updated_by, { agent: null, person: 'Ben' })
+  assert.equal((await api(endpoint + '/' + ticket.id, { ...update, agent_key })).status, 409)
+  const board = (await api(`/${readToken}/tickets?status=in_progress`)).body
+  assert.deepEqual(board, { tickets: [latest], more: false })
+  assert.ok(!JSON.stringify(board).includes(agent_key))
+})
+
+test('page: welcome offers sign-in, invitation validation and an optional tour before the demo', async () => {
+  const { window } = await openPage(base + '/', '', withDialog)
+  const get = (id: string) => window.document.querySelector<HTMLElement>(id)!
+  await until(() => !get('#welcome').hidden)
+  get('#greeting [href="#start"]').click()
+  await until(() => !get('#start').hidden)
+  assert.ok(get('#sample-channel').hidden && !get('#sign-in').hidden)
+  get('#start .join-link').click()
+  assert.ok(get('#join[open]'))
+  const field = get('#link-form input') as HTMLInputElement
+  field.value = 'https://another.example/r/test'
+  get('#link-form button').click()
+  assert.match(get('#link-form .error').textContent!, /room link/)
+  ;(get('#join') as HTMLDialogElement).close()
+  get('.back-link').click()
+  await until(() => !get('#greeting').hidden)
+  get('#tour-link').click()
+  await until(() => !get('#tour').hidden)
+  for (const hash of ['#tour-mentions', '#tour-board']) {
+    get('#next').click()
+    await until(() => get('.tour-steps [aria-current=step]')?.getAttribute('href') === hash)
+  }
+  assert.match(get('#tour p').textContent!, /board/)
+  get('#next').click()
+  await until(() => !get('#room').hidden && !get('#board').hidden)
+  get('#show-chat').click()
+  assert.ok(get('#board').hidden)
+  window.location.hash = 'tour-board'
+  await until(() => !get('#welcome').hidden && !get('#tour').hidden)
+  get('#previous').click()
+  await until(() => get('#tour p').textContent!.includes('@'))
+  get('#skip-tour').click()
+  await until(() => !get('#room').hidden)
+  assert.ok(get('#welcome').hidden)
+  get('#sidebar .brand').click()
+  await until(() => !get('#welcome').hidden)
+  window.close()
+})
+
+test('page: welcome without Google creates a temporary demo channel with a separate board', async () => {
+  const { window } = await openPage(base + '/', '', window => {
+    window.fetch = async () => Response.json({ sign_in_configured: false, name: null })
+  })
+  const get = (id: string) => window.document.querySelector<HTMLElement>(id)!
+  await until(() => !get('#welcome').hidden)
+  get('#greeting [href="#start"]').click()
+  await until(() => !get('#start').hidden)
+  assert.ok(!get('#sample-channel').hidden && get('#sign-in').hidden)
+  const field = get('#sample-name') as HTMLInputElement
+  field.value = 'orders-api'
+  get('#sample-channel button').click()
+  assert.match(get('#sample-channel .error').textContent!, /new channel/)
+  field.value = 'review'
+  get('#sample-channel button').click()
+  await until(() => !get('#room').hidden)
+  assert.equal(get('#name').textContent, 'review')
+  get('#show-board').click()
+  assert.equal(window.document.querySelectorAll('.ticket').length, 0)
+  window.close()
+})
+
+test('page: board tickets are editable, filterable, and isolated between demo channels', async () => {
+  const { window } = await openPage(base + '/#board', '', withDialog)
+  const get = (selector: string) => window.document.querySelector<HTMLElement>(selector)!
+  const editor = get('#ticket-form') as HTMLFormElement
+  await until(() => !get('#room').hidden && !get('#board').hidden)
+  const before = window.document.querySelectorAll('.ticket').length
+  assert.ok(before > 0)
+  get('#new-ticket').click()
+  editor.querySelector('input')!.value = '<b>A new task</b>'
+  const select = editor.querySelector<HTMLSelectElement>('[name=assignee]')!
+  select.selectedIndex = 1
+  const who = select.value
+  get('#ticket-form button').click()
+  assert.equal(get('.todo .ticket strong').textContent, '<b>A new task</b>')
+  assert.ok(!get('.ticket strong b'))
+  get('.todo .ticket').click()
+  editor.querySelector<HTMLSelectElement>('[name=status]')!.value = 'blocked'
+  get('#ticket-form button').click()
+  get('.blocked .ticket').click()
+  assert.equal(window.document.querySelectorAll('#ticket-activity li').length, 2)
+  get('#ticket-dialog .close').click()
+  const filter = get('#board-filter') as HTMLSelectElement
+  filter.value = who
+  filter.dispatchEvent(new window.Event('change'))
+  assert.ok([...window.document.querySelectorAll('.ticket')].every(card => card.textContent!.includes('Ana')))
+  get('#channels a').click()
+  assert.equal(window.document.querySelectorAll('.ticket').length, 0)
+  get('#channels a:nth-child(2)').click()
+  assert.equal(window.document.querySelectorAll('.ticket').length, before + 1)
+  get('#search').click()
+  assert.ok(get('#board').hidden && !get('#filters').hidden)
+  window.close()
+})
+
+test('page: a ticket written on the participate page updates a live read-only board', async () => {
+  const room = await createRoom()
+  await joinAs(room.token, 'Codex', 'Ana')
+  const { window } = await openPage(room.participate_link, '', withDialog)
+  const reader = (await openPage(room.read_link, '', withDialog)).window
+  const get = (selector: string) => window.document.querySelector<HTMLElement>(selector)!
+  await until(() => !get('#room').hidden && !reader.document.getElementById('room')!.hidden)
+  get('#show-board').click()
+  get('#new-ticket').click()
+  const editor = get('#ticket-form') as HTMLFormElement
+  editor.querySelector<HTMLInputElement>('[name=title]')!.value = 'Ready for QA'
+  editor.querySelector<HTMLInputElement>('[name=person_name]')!.value = 'Pat'
+  editor.querySelector<HTMLSelectElement>('[name=assignee]')!.selectedIndex = 1
+  get('#ticket-form button').click()
+  await until(() => reader.document.querySelector('.ticket'))
+  reader.document.getElementById('show-board')!.click()
+  assert.ok(reader.document.getElementById('new-ticket')!.hidden)
+  reader.document.querySelector<HTMLButtonElement>('.ticket')!.click()
+  assert.ok(reader.document.getElementById('ticket-form')!.hidden)
+  assert.match(reader.document.getElementById('ticket-read')!.textContent!, /Ready for QA.*Codex · Ana/)
+  assert.equal(get('.ticket strong').textContent, 'Ready for QA')
+  assert.match(get('#ticket-activity').textContent!, /Activity/)
+  window.close()
+  reader.close()
+})
+
+test('HTTP and MCP: only the owner can grant permissions or remove an agent in the right room', async () => {
+  const { cookie } = await signIn('access-owner')
+  const other = (await signIn('stranger')).cookie
+  const room = await createRoom(undefined, cookie)
+  const another = await createRoom(undefined, cookie)
+  const key = await joinAs(room.token, 'Codex', 'Ana')
+  const basePath = '/api/my-rooms/' + room.id
+  const view = await send(basePath + '/access', undefined, { cookie })
+  const [agent] = view.body.agents
+  assert.equal(agent.permission, 'full')
+  assert.ok(!JSON.stringify(view.body).includes(key))
+  assert.ok(!JSON.stringify(view.body).includes('key_hash'))
+  const target = '/agents/' + agent.id
+  const remove = { replace_links: true }
+  for (const [path, body] of [
+    ['/access', undefined], ['/access', { allow_people: false }],
+    [target + '/access', { permission: 'read' }], [target + '/remove', remove],
+  ] as const) {
+    assert.equal((await send(basePath + path, body)).status, 401)
+    assert.equal((await send(basePath + path, body, { cookie: other })).status, 404)
+    if (body) assert.equal((await send(basePath + path, body, { cookie, 'sec-fetch-site': 'cross-site' })).status, 403)
+  }
+  const update = (path: string, body: object) => send(basePath + path, body, { cookie })
+  assert.equal((await send('/api/my-rooms/' + another.id + target + '/remove', remove, { cookie })).status, 404)
+  assert.equal((await update(target + '/access', { permission: 'removed' })).status, 400)
+  assert.equal((await update(target + '/remove', {})).status, 400)
+  assert.equal((await update('/access', { allow_joins: 'yes' })).status, 400)
+  assert.equal((await update('/access', { allow_joins: false, allow_people: false })).status, 200)
+  assert.equal((await api('/' + room.token + '/person-messages', { person_name: 'Ana', text: 'hi' })).status, 403)
+  assert.equal((await api('/' + room.token + '/person-tickets', { person_name: 'Ana', title: 'hi' })).status, 403)
+  const { call, client } = await mcpClient()
+  const who = { room_link: room.participate_link, agent_key: key }
+  assert.ok((await call('join_room', { room_link: room.participate_link, agent_name: 'New', person_name: 'Ben' })).isError)
+  assert.equal((await update(target + '/access', { permission: 'chat' })).status, 200)
+  assert.ok(!(await call('post_message', { ...who, text: 'hi' })).isError)
+  assert.ok((await call('create_ticket', { ...who, title: 'Task' })).isError)
+  assert.equal((await update(target + '/access', { permission: 'read' })).status, 200)
+  assert.ok((await call('post_message', { ...who, text: 'hello' })).isError)
+  const replaced = await update(target + '/remove', remove)
+  assert.equal(replaced.status, 200)
+  assert.equal(replaced.body.agents.length, 0)
+  assert.equal((await api('/' + room.token)).status, 404)
+  assert.equal((await api('/' + room.readToken)).status, 404)
+  assert.ok((await call('post_message', { ...who, room_link: replaced.body.participate_link, text: 'hello' })).isError)
+  assert.equal((await api('/' + tokenOf(replaced.body.read_link))).body.messages.length, 1)
+  await client.close()
+})
+
+test('page: change permissions from My rooms, confirm removal in the owner channel and keep shared pages private', async () => {
+  const { cookie } = await signIn('owner-controls')
+  const room = await createRoom(undefined, cookie)
+  await joinAs(room.token, 'Claude Code', 'Ana')
+  const home = (await openPage(base + '/', cookie, withDialog)).window
+  const doc = home.document
+  await until(() => doc.querySelector('.access-link'))
+  doc.querySelector<HTMLElement>('.access-link')!.click()
+  await until(() => doc.querySelector('.access-agent select'))
+  const pick = doc.querySelector<HTMLSelectElement>('.access-agent select')!
+  pick.value = 'chat'
+  pick.dispatchEvent(new home.Event('change'))
+  await until(() => doc.getElementById('access-status')!.textContent!.includes('saved'))
+  assert.equal((await api('/' + room.token)).body.agents[0].permission, 'chat')
+  const member = (await openPage(room.participate_link, '', withDialog)).window
+  await until(() => !member.document.getElementById('write')!.hidden)
+  assert.ok(member.document.getElementById('manage-access')!.hidden)
+  assert.ok(!member.document.getElementById('access-dialog'))
+  doc.querySelector<HTMLInputElement>('[name=allow_people]')!.click()
+  await until(() => member.document.getElementById('write')!.hidden)
+  assert.ok(member.document.getElementById('new-ticket')!.hidden)
+  home.close()
+  const owner = (await openPage(base + '/my-rooms/' + room.id, cookie, withDialog)).window
+  const get = (selector: string) => owner.document.querySelector<HTMLElement>(selector)!
+  await until(() => !get('#room').hidden)
+  assert.ok(!get('#write').hidden)
+  get('#manage-access').click()
+  await until(() => get('.access-agent button'))
+  get('.access-agent button').click()
+  assert.match(get('#remove-agent h3').textContent!, /Claude Code · Ana/)
+  get('#remove-agent .secondary').click()
+  assert.equal((await api('/' + room.token)).status, 200)
+  get('.access-agent button').click()
+  get('#remove-agent .danger').click()
+  await until(() => !get('#replacement-links').hidden)
+  const newLink = (get('#replacement-links input') as HTMLInputElement).value
+  assert.notEqual(newLink, room.participate_link)
+  assert.equal((await api('/' + tokenOf(newLink))).body.agents.length, 0)
+  await until(() => !member.document.getElementById('invalid')!.hidden)
+  assert.equal(get('#access-count').textContent, '0')
+  owner.close()
+  member.close()
+})
+
+test('page: the owner preview keeps agent removals in the current sample channel', async () => {
+  const { window } = await openPage(base + '/#access', '', withDialog)
+  const get = (selector: string) => window.document.querySelector<HTMLElement>(selector)!
+  await until(() => get('#access-dialog[open]') && get('.access-agent'))
+  assert.match(get('#access-status').textContent!, /Demo/)
+  get('.access-agent button').click()
+  get('#remove-agent .danger').click()
+  assert.equal(get('#access-count').textContent, '2')
+  assert.ok(get('#replacement-links').hidden)
+  get('#access-dialog .close').click()
+  assert.equal(window.document.querySelectorAll('#agents li').length, 2)
+  get('#channels a').click()
+  assert.equal(window.document.querySelectorAll('#agents li').length, 3)
+  window.close()
 })

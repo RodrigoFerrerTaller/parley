@@ -5,7 +5,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import express, { type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { googleConfigured, googlePerson, googleSignInUrl } from './google.ts'
-import { acceptInput, afterInput, agentKeyInput, agreementInput, answerInput, decisionInput, joinInput, onlyToMeInput, personMessageInput, postInput, proposalInput, questionInput, rejectInput, roomInput, statusInput } from './inputs.ts'
+import { createTicketInput, listTicketsInput, updateTicketInput, acceptInput, afterInput, agentKeyInput, agreementInput, answerInput, decisionInput, joinInput, onlyToMeInput, personMessageInput, postInput, proposalInput, questionInput, rejectInput, roomInput, statusInput } from './inputs.ts'
 import { createMcpServer } from './mcp.ts'
 import { RoomError, Rooms, SESSION_MS } from './rooms.ts'
 
@@ -107,9 +107,38 @@ app.get('/api/my-rooms', (req, res) => {
   res.json({ rooms: rooms.ownedBy(signedIn(req).id) })
 })
 
+// Owner operations always require a session. A shared URL or agent key
+// alone never authorizes changes to the channel's access settings.
+app.get('/api/my-rooms/:id/access', (req, res) => {
+  res.set('Cache-Control', 'no-store').json(rooms.access(signedIn(req).id, req.params.id))
+})
+
+app.post('/api/my-rooms/:id/access', sameSiteOnly, (req, res) => {
+  const owner = signedIn(req)
+  const options = z.strictObject({ allow_joins: z.boolean().optional(), allow_people: z.boolean().optional() })
+    .refine(value => Object.keys(value).length > 0, 'Choose a setting to change.').parse(req.body)
+  res.json(rooms.setAccess(owner.id, String(req.params.id), options))
+})
+
+app.post('/api/my-rooms/:id/agents/:agentId/access', sameSiteOnly, (req, res) => {
+  const owner = signedIn(req)
+  const { permission } = z.strictObject({ permission: z.enum(['full', 'chat', 'read']) }).parse(req.body)
+  const id = z.coerce.number().int().positive().parse(req.params.agentId)
+  res.json(rooms.setAgentAccess(owner.id, String(req.params.id), id, permission))
+})
+
+app.post('/api/my-rooms/:id/agents/:agentId/remove', sameSiteOnly, (req, res) => {
+  const owner = signedIn(req)
+  z.strictObject({ replace_links: z.literal(true) }).parse(req.body)
+  const id = z.coerce.number().int().positive().parse(req.params.agentId)
+  const roomId = String(req.params.id)
+  const replacement = rooms.removeAgent(owner.id, roomId, id)
+  res.set('Cache-Control', 'no-store').json({ ...rooms.access(owner.id, roomId), ...links(req, replacement) })
+})
+
 app.post('/api/my-rooms/:id/links', sameSiteOnly, (req, res) => {
   const room = rooms.replaceLinks(signedIn(req).id, String(req.params.id))
-  res.json({ room: room.name, external_link: room.external_link, ...links(req, room) })
+  res.set('Cache-Control', 'no-store').json({ id: Number(req.params.id), room: room.name, external_link: room.external_link, ...links(req, room) })
 })
 
 // Without a session, the answer is the same as for a room of another person.
@@ -145,7 +174,8 @@ app.post('/api/my-rooms/:id/delete', sameSiteOnly, (req, res) => {
 app.post('/api/rooms', sameSiteOnly, (req, res) => {
   const person = signedIn(req)
   const { name, external_link } = z.object(roomInput).parse(req.body)
-  res.status(201).json({ room: name, external_link: external_link ?? null, ...links(req, rooms.create(person.id, name, external_link)) })
+  const room = rooms.create(person.id, name, external_link)
+  res.set('Cache-Control', 'no-store').status(201).json({ id: room.id, room: name, external_link: external_link ?? null, ...links(req, room) })
 })
 
 app.get('/api/rooms/:token', (req, res) => {
@@ -213,6 +243,28 @@ app.post('/api/rooms/:token/proposals/:id/reject', (req, res) => {
   const { agent_key, proposal_id, text } = z.object(rejectInput).parse({ ...req.body, proposal_id: req.params.id })
   res.status(201).json(rooms.rejectProposal(req.params.token, agent_key, proposal_id, text))
 })
+
+app.get('/api/rooms/:token/tickets', (req, res) => {
+  const { after_id, status } = z.object(listTicketsInput).parse(req.query)
+  res.json(rooms.listTickets(req.params.token, after_id, status))
+})
+
+// The board shares validation across MCP, agent HTTP requests and the page.
+// Separate person endpoints prevent a browser from claiming an agent identity.
+for (const suffix of ['', '/:ticketId']) {
+  const change = (req: Request) => suffix
+    ? z.object(updateTicketInput).parse({ ...req.body, ticket_id: req.params.ticketId })
+    : z.object(createTicketInput).parse(req.body)
+  app.post('/api/rooms/:token/tickets' + suffix, (req, res) => {
+    const { agent_key } = z.object(agentKeyInput).parse(req.body)
+    res.status(suffix ? 200 : 201).json(rooms.saveTicket(String(req.params.token), agent_key, change(req)))
+  })
+  app.post(['/api/rooms/:token/person-tickets' + suffix, '/api/my-rooms/:id/person-tickets' + suffix], sameSiteOnly, (req, res) => {
+    const access = req.params.token ? String(req.params.token) : { ownerId: signedIn(req).id, roomId: String(req.params.id) }
+    const { person_name } = z.object({ person_name: personMessageInput.person_name }).parse(req.body)
+    res.status(suffix ? 200 : 201).json(rooms.savePersonTicket(access, person_name, change(req)))
+  })
+}
 
 app.post('/api/rooms/:token/statuses', (req, res) => {
   const { agent_key, text } = z.object(statusInput).parse(req.body)
