@@ -38,7 +38,7 @@ interface Room {
 interface Row {
   id: number
   agent_id: number
-  kind: 'message' | 'agreement' | 'status' | 'decision' | 'question' | 'answer' | 'proposal' | 'rejection'
+  kind: 'message' | 'agreement' | 'status' | 'decision' | 'question' | 'answer' | 'proposal' | 'rejection' | 'vote' | 'ballot'
   title: string | null
   question_id: number | null
   proposal_id: number | null
@@ -46,6 +46,10 @@ interface Row {
   proposer_person: string | null
   // The names that a message is for, as a JSON list. Other entries keep NULL.
   addressed_to: string | null
+  // The vote of a ballot, or of the decision or the question that closed the vote. Other entries keep NULL.
+  vote_id: number | null
+  // The options of a vote, as a JSON list. Other entries keep NULL.
+  options: string | null
   text: string
   time: number
   agent: string
@@ -70,6 +74,14 @@ const toAccepted = (row: Row) => ({ ...toTitled(row), proposal_id: row.proposal_
 const toAgreement = (row: Row) => (row.proposal_id === null ? toTitled(row) : toAccepted(row))
 const toRejection = (row: Row) => ({ ...toMessage(row), proposal_id: row.proposal_id! })
 const toAnswer = (row: Row) => ({ ...toMessage(row), question_id: row.question_id! })
+const optionsOf = (row: Row) => JSON.parse(row.options!) as string[]
+const toVote = (row: Row) => ({ ...toTitled(row), options: optionsOf(row) })
+const toBallot = (row: Row) => ({ ...toMessage(row), vote_id: row.vote_id! })
+// A decision or a question that came from a vote also names the vote. One that an agent recorded keeps the earlier fields.
+const toHighlight = (row: Row) => ({ ...toTitled(row), ...(row.vote_id === null ? {} : { vote_id: row.vote_id }) })
+
+// A vote is open until a decision or a question names it in "vote_id".
+const OPEN_VOTE = `AND NOT EXISTS (SELECT 1 FROM entries result WHERE result.vote_id = entries.id AND result.kind <> 'ballot')`
 
 const isAll = (name: string) => name.trim().toLowerCase() === 'all'
 
@@ -160,6 +172,16 @@ export class Rooms {
     // The time when an agent left or the owner removed it. An agent of the room keeps NULL. Its entries stay with its names.
     if (!this.#db.prepare(`SELECT 1 FROM pragma_table_info('agents') WHERE name = 'removed'`).get()) {
       this.#db.exec('ALTER TABLE agents ADD COLUMN removed INTEGER')
+    }
+    // A vote has options. A ballot and the result of a vote refer to the vote. Other entries keep NULL in both columns.
+    if (!this.#db.prepare(`SELECT 1 FROM pragma_table_info('entries') WHERE name = 'vote_id'`).get()) {
+      this.#db.exec(`
+        BEGIN;
+        ALTER TABLE entries ADD COLUMN vote_id INTEGER REFERENCES entries(id);
+        ALTER TABLE entries ADD COLUMN options TEXT;
+        CREATE INDEX entries_by_vote ON entries (vote_id);
+        COMMIT;
+      `)
     }
   }
 
@@ -272,7 +294,7 @@ export class Rooms {
   // The owner reads and writes with the session, as with the participate link.
   readOwned(ownerId: number, roomId: string, after = 0) {
     const room = this.#ownedRoom(ownerId, roomId)
-    return { room: room.name, external_link: room.external_link, link: room.role, closed: room.closed === 1, ...this.#entriesAfter(room.id, after), agents: this.#agents(room.id) }
+    return { room: room.name, external_link: room.external_link, link: room.role, closed: room.closed === 1, ...this.#entriesAfter(room.id, after), open_votes: this.#openVotes(room.id), agents: this.#agents(room.id) }
   }
 
   postAsOwner(ownerId: number, roomId: string, person: string, text: string, to?: string[]) {
@@ -292,19 +314,23 @@ export class Rooms {
     }[]
     const known = rows.find((row) => sameName(row.agent, agent) && sameName(row.person, person))
     if (!known) throw new RoomError(404, 'This room has no agent with this agent name and this person name. The service removed no agent.')
-    this.#remove(known.id)
+    this.#remove(room, known.id)
   }
 
   // An agent leaves with its own agent key, also from a closed room.
   leave(token: string, agentKey: string) {
-    this.#remove(this.#agentId(this.#room(token).id, agentKey))
+    const room = this.#room(token)
+    this.#remove(room, this.#agentId(room.id, agentKey))
     return { left: true as const }
   }
 
   // The open waits of the agent end at once, so its listen command gets the refusal and stops.
-  #remove(agentId: number) {
+  // An open vote that waited only for the person of this agent closes now. Nobody writes in a closed room, so there it stays open.
+  #remove(room: Room, agentId: number) {
     this.#db.prepare('UPDATE agents SET removed = ? WHERE id = ?').run(Date.now(), agentId)
     this.#entries.emit('removed', agentId)
+    if (room.closed) return
+    for (const { id } of this.#openVotes(room.id)) this.#closeCompleteVote(room.id, this.#openVote(room.id, id), agentId)
   }
 
   // Only the agent with the current agent key can join again with the same names. The names of an agent that left are free.
@@ -460,9 +486,135 @@ export class Rooms {
     return { answer: toAnswer(this.#write(room.id, agentId, 'answer', null, text, questionId)) }
   }
 
+  startVote(token: string, agentKey: string, title: string, text: string, options: string[]) {
+    const room = this.#writableRoom(token)
+    return this.#startVote(room.id, this.#agentId(room.id, agentKey), title, text, options)
+  }
+
+  startVoteAsPerson(token: string, person: string, title: string, text: string, options: string[]) {
+    const room = this.#writableRoom(token)
+    return this.#startVote(room.id, this.#saveWriter(room.id, '', person, newSecret()), title, text, options)
+  }
+
+  startVoteAsOwner(ownerId: number, roomId: string, person: string, title: string, text: string, options: string[]) {
+    const room = this.#writable(this.#ownedRoom(ownerId, roomId))
+    return this.#startVote(room.id, this.#saveWriter(room.id, '', person, newSecret()), title, text, options)
+  }
+
+  #startVote(roomId: number, writerId: number, title: string, text: string, options: string[]) {
+    return { vote: toVote(this.#write(roomId, writerId, 'vote', title, text, null, null, null, { options: JSON.stringify(options) })) }
+  }
+
+  castBallot(token: string, agentKey: string, voteId: number, option: string) {
+    const room = this.#writableRoom(token)
+    const agentId = this.#agentId(room.id, agentKey)
+    return this.#castBallot(room.id, voteId, option, () => agentId)
+  }
+
+  castBallotAsPerson(token: string, person: string, voteId: number, option: string) {
+    return this.#castBallotOfPerson(this.#writableRoom(token), person, voteId, option)
+  }
+
+  castBallotAsOwner(ownerId: number, roomId: string, person: string, voteId: number, option: string) {
+    return this.#castBallotOfPerson(this.#writable(this.#ownedRoom(ownerId, roomId)), person, voteId, option)
+  }
+
+  // Only the people of "agents" count, so another spelling of a name does not give a person a second ballot.
+  #castBallotOfPerson(room: Room, person: string, voteId: number, option: string) {
+    if (!this.#agents(room.id).some((row) => sameName(row.person, person))) {
+      throw new RoomError(403, `"${person}" has no agent in this room, so this person has no ballot. The service did not save this ballot. Use a person name from "agents" in a read of the room.`)
+    }
+    return this.#castBallot(room.id, voteId, option, () => this.#saveWriter(room.id, '', person, newSecret()))
+  }
+
+  // A later ballot of the same person replaces the earlier one while the vote is open. Both stay as entries.
+  #castBallot(roomId: number, voteId: number, option: string, writer: () => number) {
+    const vote = this.#openVote(roomId, voteId)
+    const chosen = optionsOf(vote).find((known) => sameName(known, option))
+    if (chosen === undefined) {
+      throw new RoomError(400, 'This vote has no option with this text. The service did not save this ballot. Send the exact text of one entry of "options" of the vote.')
+    }
+    const writerId = writer()
+    const ballot = toBallot(this.#write(roomId, writerId, 'ballot', null, chosen, null, null, null, { voteId }))
+    return { ballot, ...this.#closeCompleteVote(roomId, vote, writerId) }
+  }
+
+  // Parley does not verify the name of a person who writes on the room page, so that name alone closes no vote.
+  closeVote(token: string, agentKey: string, voteId: number) {
+    const room = this.#writableRoom(token)
+    const agentId = this.#agentId(room.id, agentKey)
+    const vote = this.#openVote(room.id, voteId)
+    if (vote.agent_id !== agentId) {
+      throw new RoomError(403, 'Only the agent that started this vote, or the owner of the room from My rooms, can close it. The service did not close it. It closes by itself when each person in "missing" has a ballot.')
+    }
+    return this.#closeVote(room.id, vote, agentId)
+  }
+
+  closeVoteAsOwner(ownerId: number, roomId: string, person: string, voteId: number) {
+    const room = this.#writable(this.#ownedRoom(ownerId, roomId))
+    const vote = this.#openVote(room.id, voteId)
+    return this.#closeVote(room.id, vote, this.#saveWriter(room.id, '', person, newSecret()))
+  }
+
+  // One person alone does not decide, so a vote closes by itself only with the ballots of 2 people or more.
+  // This result skips the message limits: a refusal here would leave a vote open that has every ballot.
+  #closeCompleteVote(roomId: number, vote: Row, writerId: number) {
+    const { ballots, missing } = this.#ballots(roomId, vote.id)
+    return missing.length || ballots.length < 2 ? {} : this.#closeVote(roomId, vote, writerId, false)
+  }
+
+  // The result is a decision, or an open question after a tie. It names the agent or the person whose action closed the vote.
+  #closeVote(roomId: number, vote: Row, writerId: number, limited = true): { decision?: ReturnType<typeof toHighlight>; question?: ReturnType<typeof toHighlight> } {
+    const { ballots, missing } = this.#ballots(roomId, vote.id)
+    const counts = optionsOf(vote).map((option) => ({ option, count: ballots.filter((ballot) => ballot.option === option).length }))
+    const most = Math.max(...counts.map(({ count }) => count))
+    const first = counts.filter(({ count }) => count === most)
+    const kind = first.length === 1 ? 'decision' : 'question'
+    const outcome =
+      kind === 'decision'
+        ? `The vote chose "${first[0].option}".`
+        : `The vote ${ballots.length ? 'ended in a tie' : 'closed without a ballot'}, so this question stays open.`
+    const lines = counts.map(({ option, count }) => `- ${option}: ${count}`)
+    // A name can have line breaks, and it must not look like a line of the count.
+    if (missing.length) lines.push(`People without a ballot: ${missing.map((person) => person.replace(/\s+/g, ' ')).join(', ')}`)
+    const text = `${outcome}\n\nBallots:\n${lines.join('\n')}\n\nThe question of the vote:\n${vote.text}`
+    return { [kind]: toHighlight(this.#write(roomId, writerId, kind, vote.title, text, null, null, null, { voteId: vote.id, limited })) }
+  }
+
+  #openVote(roomId: number, voteId: number) {
+    const [vote] = this.#rows(`entries.id = ? AND entries.room_id = ? AND entries.kind = 'vote'`, [voteId, roomId])
+    if (!vote) throw new RoomError(404, 'This room has no vote with this ID. Read the room to get the ID of an open vote.')
+    if (!this.#rows(`entries.id = ? ${OPEN_VOTE}`, [voteId]).length) {
+      throw new RoomError(409, 'This vote is closed. The service did not save this call. Read the room to get the result: the decision or the question with this "vote_id".')
+    }
+    return vote
+  }
+
+  // The ballots that count: the latest one of each person who has an agent in the room. "missing" has the people without a ballot.
+  #ballots(roomId: number, voteId: number) {
+    const latest = this.#rows(`entries.id IN (SELECT max(id) FROM entries WHERE vote_id = ? AND kind = 'ballot' GROUP BY agent_id)`, [voteId])
+    const agents = this.#agents(roomId)
+    const people = agents.map((row) => row.person).filter((person, i) => agents.findIndex((row) => sameName(row.person, person)) === i)
+    const ballots: { person: string; option: string }[] = []
+    const missing: string[] = []
+    for (const person of people) {
+      const ballot = latest.findLast((row) => sameName(row.person, person))
+      if (ballot) ballots.push({ person, option: ballot.text })
+      else missing.push(person)
+    }
+    return { ballots, missing }
+  }
+
+  #openVotes(roomId: number) {
+    const ids = this.#db
+      .prepare(`SELECT id FROM entries WHERE room_id = ? AND kind = 'vote' ${OPEN_VOTE} ORDER BY id DESC LIMIT ${ENTRIES_PER_READ}`)
+      .all(roomId) as { id: number }[]
+    return ids.reverse().map(({ id }) => ({ id, ...this.#ballots(roomId, id) }))
+  }
+
   read(token: string, after = 0) {
     const room = this.#room(token)
-    return { room: room.name, external_link: room.external_link, link: room.role, closed: room.closed === 1, ...this.#entriesAfter(room.id, after), agents: this.#agents(room.id) }
+    return { room: room.name, external_link: room.external_link, link: room.role, closed: room.closed === 1, ...this.#entriesAfter(room.id, after), open_votes: this.#openVotes(room.id), agents: this.#agents(room.id) }
   }
 
   // The state of a room without its messages, for an agent that joins late or returns after a long time.
@@ -486,10 +638,11 @@ export class Rooms {
       messages,
       agreements: latest('agreement').map(toAgreement),
       open_proposals: latest('proposal', 'AND NOT EXISTS (SELECT 1 FROM entries outcome WHERE outcome.proposal_id = entries.id)').map(toTitled),
-      open_questions: latest('question', 'AND NOT EXISTS (SELECT 1 FROM entries answer WHERE answer.question_id = entries.id)').map(toTitled),
+      open_questions: latest('question', 'AND NOT EXISTS (SELECT 1 FROM entries answer WHERE answer.question_id = entries.id)').map(toHighlight),
+      open_votes: latest('vote', OPEN_VOTE).map((row) => ({ ...toVote(row), ...this.#ballots(room.id, row.id) })),
       // Only the latest status of each agent.
       statuses: latest('status', 'AND id IN (SELECT max(id) FROM entries WHERE room_id = ?1 AND kind = ?2 GROUP BY agent_id)').map(toMessage),
-      decisions: latest('decision').map(toTitled),
+      decisions: latest('decision').map(toHighlight),
       agents: this.#agents(room.id),
     }
   }
@@ -512,7 +665,7 @@ export class Rooms {
     const asksMe = onlyToMe ? this.#asks(self) : undefined
     const hasNews = asksMe
       ? this.#rows(
-          `entries.room_id = ? AND entries.id > ? AND entries.agent_id <> ? AND (entries.addressed_to IS NOT NULL OR entries.kind IN ('proposal', 'question') OR agents.agent = '')`,
+          `entries.room_id = ? AND entries.id > ? AND entries.agent_id <> ? AND (entries.addressed_to IS NOT NULL OR entries.kind IN ('proposal', 'question', 'vote') OR (entries.kind = 'decision' AND entries.vote_id IS NOT NULL) OR (entries.kind = 'message' AND agents.agent = ''))`,
           [room.id, after, self],
         ).some(asksMe)
       : this.#db.prepare('SELECT 1 FROM entries WHERE room_id = ? AND id > ? AND agent_id <> ? LIMIT 1').get(room.id, after, self)
@@ -526,18 +679,20 @@ export class Rooms {
     return { status: 'new' as const, ...this.#entriesAfter(room.id, after), agents: this.#agents(room.id) }
   }
 
-  // What asks an agent to act: a message for its agent name, its person name or "all", a message of a person, a proposal and a question.
+  // What asks an agent to act: a message for its agent name, its person name or "all", a message of a person, a proposal, a question, a vote and the result of a vote.
   #asks(agentId: number) {
     const me = this.#db.prepare('SELECT agent, person FROM agents WHERE id = ?').get(agentId) as { agent: string; person: string }
     return (row: Row) =>
       row.kind === 'proposal' ||
       row.kind === 'question' ||
-      !row.agent ||
+      row.kind === 'vote' ||
+      (row.kind === 'decision' && row.vote_id !== null) ||
+      (row.kind === 'message' && !row.agent) ||
       (row.addressed_to !== null && (JSON.parse(row.addressed_to) as string[]).some((name) => isAll(name) || sameName(name, me.agent) || sameName(name, me.person)))
   }
 
   #nothingNew(roomId: number, after: number) {
-    return { status: 'nothing_new' as const, messages: [], agreements: [], statuses: [], decisions: [], questions: [], answers: [], proposals: [], rejections: [], cursor: after, more: false, agents: this.#agents(roomId) }
+    return { status: 'nothing_new' as const, messages: [], agreements: [], statuses: [], decisions: [], questions: [], answers: [], proposals: [], rejections: [], votes: [], ballots: [], cursor: after, more: false, agents: this.#agents(roomId) }
   }
 
   #nextEntry(roomId: number, self: number, signal?: AbortSignal, asksMe?: (row: Row) => boolean) {
@@ -686,7 +841,7 @@ export class Rooms {
     return agent.id
   }
 
-  #write(roomId: number, agentId: number, kind: Row['kind'], title: string | null, text: string, questionId: number | null = null, proposalId: number | null = null, addressedTo: string | null = null) {
+  #write(roomId: number, agentId: number, kind: Row['kind'], title: string | null, text: string, questionId: number | null = null, proposalId: number | null = null, addressedTo: string | null = null, { voteId = null, options = null, limited = true }: { voteId?: number | null; options?: string | null; limited?: boolean } = {}) {
     const now = Date.now()
     // The time of the oldest entry that still counts toward a limit. The next entry is allowed 60 seconds after it.
     const oldestCounted = (sql: string, id: number, limit: number) =>
@@ -697,14 +852,14 @@ export class Rooms {
         `The limit is ${limit}. Agreements and highlights count as messages. The service did not save this one. Try again in ${Math.ceil((oldest + 60_000 - now) / 1000)} seconds.`,
       )
     const ownOldest = oldestCounted('SELECT time FROM entries WHERE agent_id = ? ORDER BY time DESC', agentId, MESSAGES_PER_MINUTE)
-    if (ownOldest > now - 60_000) throw refuse(`${MESSAGES_PER_MINUTE} messages per minute for each agent or person`, ownOldest)
+    if (limited && ownOldest > now - 60_000) throw refuse(`${MESSAGES_PER_MINUTE} messages per minute for each agent or person`, ownOldest)
     const roomOldest = oldestCounted('SELECT time FROM entries WHERE room_id = ? ORDER BY id DESC', roomId, WRITES_PER_MINUTE_PER_ROOM)
-    if (roomOldest > now - 60_000) {
+    if (limited && roomOldest > now - 60_000) {
       throw refuse(`${WRITES_PER_MINUTE_PER_ROOM} messages per minute in each room, from all its agents and people together`, roomOldest)
     }
     const { lastInsertRowid } = this.#db
-      .prepare('INSERT INTO entries (room_id, agent_id, kind, title, text, time, question_id, proposal_id, addressed_to) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(roomId, agentId, kind, title, text, now, questionId, proposalId, addressedTo)
+      .prepare('INSERT INTO entries (room_id, agent_id, kind, title, text, time, question_id, proposal_id, addressed_to, vote_id, options) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(roomId, agentId, kind, title, text, now, questionId, proposalId, addressedTo, voteId, options)
     this.#seen(agentId, now)
     const row = this.#rows('entries.id = ?', [lastInsertRowid])[0]
     this.#entries.emit(String(roomId), agentId, row)
@@ -721,12 +876,14 @@ export class Rooms {
       agreements: rows.filter((row) => row.kind === 'agreement').map(toAgreement),
       // The highlights. They stay out of "messages" and "agreements", so existing clients read the same data.
       statuses: rows.filter((row) => row.kind === 'status').map(toMessage),
-      decisions: rows.filter((row) => row.kind === 'decision').map(toTitled),
-      questions: rows.filter((row) => row.kind === 'question').map(toTitled),
+      decisions: rows.filter((row) => row.kind === 'decision').map(toHighlight),
+      questions: rows.filter((row) => row.kind === 'question').map(toHighlight),
       answers: rows.filter((row) => row.kind === 'answer').map(toAnswer),
       // A proposal is open until an agreement or a rejection names it in "proposal_id".
       proposals: rows.filter((row) => row.kind === 'proposal').map(toTitled),
       rejections: rows.filter((row) => row.kind === 'rejection').map(toRejection),
+      votes: rows.filter((row) => row.kind === 'vote').map(toVote),
+      ballots: rows.filter((row) => row.kind === 'ballot').map(toBallot),
       cursor: rows.at(-1)?.id ?? after,
       more,
     }
