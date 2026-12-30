@@ -138,6 +138,8 @@ function show(section, entries, kind = 'agreement') {
         article.append(initial)
       }
     }
+    // The names are text, never HTML: an agent chooses its own name.
+    if (entry.to) header.append(` · to ${entry.to.join(', ')}`)
     if (entry.title) {
       // On a phone, an agreement loads folded: its title, author and date show, and a tap shows the text.
       const details = Object.assign(document.createElement('details'), { open: wide.matches })

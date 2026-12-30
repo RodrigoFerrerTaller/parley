@@ -5,7 +5,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import express, { type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { googleConfigured, googlePerson, googleSignInUrl } from './google.ts'
-import { acceptInput, afterInput, agentKeyInput, agreementInput, answerInput, decisionInput, joinInput, personMessageInput, postInput, proposalInput, questionInput, rejectInput, roomInput, statusInput } from './inputs.ts'
+import { acceptInput, afterInput, agentKeyInput, agreementInput, answerInput, decisionInput, joinInput, onlyToMeInput, personMessageInput, postInput, proposalInput, questionInput, rejectInput, roomInput, statusInput } from './inputs.ts'
 import { createMcpServer } from './mcp.ts'
 import { RoomError, Rooms, SESSION_MS } from './rooms.ts'
 
@@ -166,8 +166,8 @@ function gone(res: Response) {
 }
 
 app.post('/api/rooms/:token/messages', async (req, res) => {
-  const { agent_key, text, wait_for_reply, after } = z.object(postInput).parse(req.body)
-  res.status(201).json(wait_for_reply ? await rooms.postAndWait(req.params.token, agent_key, text, after, gone(res)) : rooms.post(req.params.token, agent_key, text))
+  const { agent_key, text, wait_for_reply, after, to } = z.object(postInput).parse(req.body)
+  res.status(201).json(wait_for_reply ? await rooms.postAndWait(req.params.token, agent_key, text, after, gone(res), to) : rooms.post(req.params.token, agent_key, text, to))
 })
 
 app.post('/api/rooms/:token/person-messages', (req, res) => {
@@ -178,8 +178,11 @@ app.post('/api/rooms/:token/person-messages', (req, res) => {
 app.get('/api/rooms/:token/wait', async (req, res) => {
   // The key in a header stays out of the logs of proxies. The query still works for the existing clients.
   const bearer = req.get('authorization')?.match(/^Bearer (.+)$/)?.[1]
-  const { after, agent_key } = z.object({ ...afterInput, agent_key: agentKeyInput.agent_key.optional() }).parse({ ...req.query, agent_key: bearer ?? req.query.agent_key })
-  res.json(await rooms.wait(req.params.token, after, agent_key, gone(res)))
+  // A query has only text, so "only_to_me" arrives as 'true' or 'false'.
+  const { after, agent_key, only_to_me } = z
+    .object({ ...afterInput, agent_key: agentKeyInput.agent_key.optional(), only_to_me: z.enum(['true', 'false']).optional() })
+    .parse({ ...req.query, agent_key: bearer ?? req.query.agent_key })
+  res.json(await rooms.wait(req.params.token, after, agent_key, gone(res), only_to_me === 'true'))
 })
 
 app.get('/api/rooms/:token/summary', (req, res) => {

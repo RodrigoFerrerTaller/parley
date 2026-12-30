@@ -567,3 +567,71 @@ test('a summary keeps the latest 200 agreements of a room', (t) => {
   const { agreements } = rooms.summary(token)
   assert.deepEqual([agreements.length, agreements[0].title, agreements.at(-1)!.title], [200, 'Agreement 6', 'Agreement 205'])
 })
+
+const stillOpen = async (waiting: Promise<unknown>) => {
+  const pending = Symbol()
+  return (await Promise.race([waiting, new Promise((r) => setTimeout(r, 50, pending))])) === pending
+}
+
+test('a message names the agents that must act; a wait with only_to_me ends for it and not for another message', async () => {
+  const { rooms, token, ana, beto } = roomWithTwoAgents()
+  const carla = rooms.join(token, 'Claude Code', 'Carla').agent_key
+  const waiting = rooms.wait(token, 0, ana, undefined, true)
+  rooms.post(token, beto, 'For nobody.')
+  rooms.post(token, beto, 'For Carla.', ['Carla'])
+  rooms.postStatus(token, beto, 'I am reading the plan.')
+  rooms.recordAgreement(token, beto, 'Contract', 'GET /orders')
+  assert.ok(await stillOpen(waiting))
+  assert.deepEqual(Object.fromEntries(rooms.read(token).agents.map((a) => [a.person, a.waiting])), { Ana: true, Beto: false, Carla: false })
+
+  rooms.post(token, carla, 'Ana, do you agree?', ['Ana'])
+  const result = await waiting
+  assert.equal(result.status, 'new')
+  // The wait returns every entry after the cursor, so the agent reads the message with what came before it.
+  assert.deepEqual(result.messages.map((m) => [m.text, 'to' in m ? m.to : null]), [['For nobody.', null], ['For Carla.', ['Carla']], ['Ana, do you agree?', ['Ana']]])
+  assert.deepEqual(rooms.read(token).messages.at(-1)!.to, ['Ana'])
+})
+
+test('a wait with only_to_me ends for the agent name, for "all", for a person, for a proposal and for a question', async () => {
+  const { rooms, token, ana, beto } = roomWithTwoAgents()
+  const ends = async (write: () => unknown) => {
+    const waiting = rooms.wait(token, rooms.read(token).cursor, ana, undefined, true)
+    rooms.postStatus(token, beto, 'This names nobody.')
+    assert.ok(await stillOpen(waiting))
+    write()
+    assert.equal((await waiting).status, 'new')
+  }
+  await ends(() => rooms.post(token, beto, 'By agent name.', ['Claude Code']))
+  await ends(() => rooms.post(token, beto, 'To everyone.', ['ALL']))
+  await ends(() => rooms.postAsPerson(token, 'Dora', 'A correction.'))
+  await ends(() => rooms.proposeAgreement(token, beto, 'Contract', 'GET /orders'))
+  await ends(() => rooms.askQuestion(token, beto, 'Currency', 'Which one?'))
+
+  // An entry that arrived before the wait also ends it, and one of the agent itself does not.
+  const { cursor } = rooms.read(token)
+  rooms.post(token, ana, 'Mine, to all.', ['all'])
+  const abandoned = new AbortController()
+  assert.ok(await stillOpen(rooms.wait(token, cursor, ana, abandoned.signal, true)))
+  abandoned.abort()
+  rooms.post(token, beto, 'Ana?', ['Ana'])
+  assert.deepEqual((await rooms.wait(token, cursor, ana, undefined, true)).messages.map((m) => m.text), ['Mine, to all.', 'Ana?'])
+})
+
+test('a wait with only_to_me needs the agent key, and a name that is not in the room is refused without a save', async () => {
+  const { rooms, token, ana } = roomWithTwoAgents()
+  await assert.rejects(rooms.wait(token, 0, undefined, undefined, true), { status: 400, message: /agent key.*only_to_me/ })
+  assert.throws(() => rooms.post(token, ana, 'Hello.', ['Beto', 'Zoe']), { status: 404, message: /"Zoe".*did not save.*"agents"/ })
+  await assert.rejects(rooms.postAndWait(token, ana, 'Hello.', 0, undefined, ['Zoe']), { status: 404 })
+  assert.equal(rooms.read(token).messages.length, 0)
+})
+
+test('a database from before the addressed messages gets the column, and its messages name nobody', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'parley-')), 'parley.db')
+  const db = new DatabaseSync(path)
+  db.exec(FIRST_SCHEMA)
+  db.close()
+  new Rooms(path).close()
+  const { rooms, token, ana } = roomWithTwoAgents(path)
+  assert.ok(!('to' in rooms.post(token, ana, 'Hello.').message))
+  assert.deepEqual(rooms.post(token, ana, 'Beto?', ['Beto']).message.to, ['Beto'])
+})
