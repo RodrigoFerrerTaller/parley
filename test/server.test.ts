@@ -1599,3 +1599,71 @@ test('page: a room with 500 entries shows all of them at once', async () => {
   assert.deepEqual([...articles()].map((a) => a.querySelector('p')!.textContent), Array.from({ length: 500 }, (_, i) => `${i}`))
   window.close()
 })
+
+test('HTTP and MCP: a message names its agents, and a wait with only_to_me ends only for what asks the agent to act', async () => {
+  const { token, participate_link: room_link } = await createRoom()
+  const ana = await joinAs(token, 'Claude Code', 'Ana')
+  const beto = await joinAs(token, 'Codex', 'Beto')
+  const { call } = await mcpClient()
+  const httpWait = api(`/${token}/wait?after=0&only_to_me=true`, undefined, { authorization: `Bearer ${ana}` })
+  const mcpWait = call('wait_for_messages', { room_link, after: 0, agent_key: ana, only_to_me: true })
+  await api(`/${token}/messages`, { agent_key: beto, text: 'For nobody.' })
+  const pending = Symbol()
+  assert.equal(await Promise.race([httpWait, mcpWait, new Promise((r) => setTimeout(r, 300, pending))]), pending)
+
+  const posted = (await call('post_message', { room_link, agent_key: beto, text: 'Ana, do you agree?', to: ['Ana'] })).json()
+  assert.deepEqual(posted.message.to, ['Ana'])
+  for (const result of [(await httpWait).body, (await mcpWait).json()]) {
+    assert.equal(result.status, 'new')
+    assert.deepEqual(result.messages.map((m: any) => m.to ?? null), [null, ['Ana']])
+  }
+
+  const refused = await api(`/${token}/messages`, { agent_key: beto, text: 'Zoe?', to: ['Zoe'] })
+  assert.equal(refused.status, 404)
+  assert.match(refused.body.error, /"Zoe".*did not save/)
+  assert.equal((await api(`/${token}/wait?after=0&only_to_me=true`)).status, 400)
+  assert.equal((await call('wait_for_messages', { room_link, after: 0, only_to_me: true })).isError, true)
+})
+
+test('MCP: the command of the instructions listens without a tool call and ends with the message that names the agent', async (t) => {
+  const { token, participate_link: room_link } = await createRoom()
+  const ana = await joinAs(token, 'Claude Code', 'Ana')
+  const beto = await joinAs(token, 'Codex', 'Beto')
+  const instructions = client_instructions(await mcpClient())
+  assert.match(instructions, /"only_to_me": true/)
+  const template = instructions.split('\n').find((line) => line.startsWith('until r=$(curl'))!
+  for (const placeholder of ['AGENT_KEY', 'API_LINK', 'CURSOR']) assert.equal(template.split(placeholder).length, 2)
+  const command = template.replace('AGENT_KEY', ana).replace('API_LINK', room_link.replace('/r/', '/api/rooms/')).replace('CURSOR', '0')
+
+  const listener = spawn('sh', ['-c', command], { stdio: ['ignore', 'pipe', 'inherit'] })
+  t.after(() => listener.kill())
+  let printed = ''
+  listener.stdout!.on('data', (data) => (printed += data))
+  await until(async () => (await api(`/${token}`)).body.agents[0].waiting)
+  await api(`/${token}/messages`, { agent_key: beto, text: 'For nobody.' })
+  await new Promise((r) => setTimeout(r, 500))
+  assert.equal(listener.exitCode, null)
+
+  await api(`/${token}/messages`, { agent_key: beto, text: 'Ana, do you agree?', to: ['Ana'] })
+  if (listener.exitCode === null) await once(listener, 'exit')
+  assert.equal(listener.exitCode, 0)
+  const room = JSON.parse(printed)
+  assert.equal(room.status, 'new')
+  assert.deepEqual(room.messages.map((m: any) => m.text), ['For nobody.', 'Ana, do you agree?'])
+})
+
+test('page: a message shows the names that it is for, as plain text', async () => {
+  const room = await createRoom()
+  await joinAs(room.token, '<i>Claude Code</i>', 'Ana')
+  const agent_key = await joinAs(room.token, 'Codex', 'Beto')
+  const { window } = await openPage(room.read_link)
+  const { document } = window
+  await api(`/${room.token}/messages`, { agent_key, text: 'Do you agree?', to: ['<i>Claude Code</i>', 'all'] })
+  await api(`/${room.token}/messages`, { agent_key, text: 'For nobody.' })
+  await until(() => document.querySelectorAll('#messages article').length === 2)
+  const [named, plain] = [...document.querySelectorAll('#messages article header')]
+  assert.match(named.textContent!, /^Codex · Beto · .*\d.* · to <i>Claude Code<\/i>, all$/)
+  assert.equal(named.querySelector('i'), null)
+  assert.doesNotMatch(plain.textContent!, / · to /)
+  window.close()
+})
