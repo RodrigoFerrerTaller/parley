@@ -193,7 +193,7 @@ details[open] > summary { margin-bottom: var(--space-3); }
 form .error:not(:empty) { margin: var(--space-4) 0 0; }
 /* It floats, so a lost connection does not move the messages. */
 .toast { position: fixed; top: calc(var(--bar) + var(--space-2)); left: 50%; z-index: 1; width: max-content; max-width: calc(100vw - var(--space-8)); transform: translateX(-50%); }
-#write { margin-top: var(--space-6); }
+#write, #start-vote { margin-top: var(--space-6); }
 #setup { margin: var(--space-4) 0 0; }
 #setup .warning { margin-bottom: var(--space-4); }
 .invalid { margin-top: var(--space-16); text-align: center; }
@@ -243,6 +243,8 @@ article:has(> .open) summary { padding-right: calc(var(--space-16) + var(--space
 @keyframes fade-in { from { opacity: 0; } }
 :root:has(.morph, .view[open])::view-transition-old(root) { animation-name: page-out; }
 :root:has(.morph, .view[open])::view-transition-new(root) { animation-name: fade-in; }
+.tally { padding-top: var(--space-2); border-top: 1px solid var(--line); }
+article form { margin-top: var(--space-3); }
 .answer { margin-top: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--line); }
 /* An entry that arrives in a live room fades in. The fade changes only the opacity, so it moves nothing. */
 .arrived { animation: arrive var(--motion-base) var(--ease); }

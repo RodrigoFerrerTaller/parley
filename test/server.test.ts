@@ -113,8 +113,8 @@ test('a room needs a signed-in person', async () => {
     assert.equal(refused.status, 401)
     assert.match(refused.body.error, /Sign in on the website/)
     assert.equal((await send('/api/my-rooms', undefined, { cookie })).status, 401)
-    for (const action of ['links', 'name', 'close', 'reopen', 'delete', 'person-messages']) {
-      assert.equal((await send(`/api/my-rooms/1/${action}`, { name: 'x', person_name: 'x', text: 'x' }, { cookie })).status, 401)
+    for (const action of ['links', 'name', 'close', 'reopen', 'delete', 'person-messages', 'person-votes', 'person-votes/1/ballots', 'person-votes/1/close']) {
+      assert.equal((await send(`/api/my-rooms/1/${action}`, { name: 'x', person_name: 'x', text: 'x', title: 'x', options: ['a', 'b'], option: 'a' }, { cookie })).status, 401)
     }
   }
 })
@@ -126,8 +126,8 @@ test('another website cannot create a room, change a room or sign a person out',
   for (const from of [{ origin: 'https://evil.example' }, { origin: 'null' }, { 'sec-fetch-site': 'cross-site' }, { 'sec-fetch-site': 'same-site', origin: base }]) {
     const headers = { cookie, ...from } as Record<string, string>
     assert.equal((await api('', { name: 'x' }, headers)).status, 403)
-    for (const action of ['links', 'name', 'close', 'reopen', 'delete', 'person-messages']) {
-      assert.equal((await send(`/api/my-rooms/${id}/${action}`, { name: 'x', person_name: 'x', text: 'x' }, headers)).status, 403)
+    for (const action of ['links', 'name', 'close', 'reopen', 'delete', 'person-messages', 'person-votes', 'person-votes/1/ballots', 'person-votes/1/close']) {
+      assert.equal((await send(`/api/my-rooms/${id}/${action}`, { name: 'x', person_name: 'x', text: 'x', title: 'x', options: ['a', 'b'], option: 'a' }, headers)).status, 403)
     }
     assert.equal((await send('/auth/sign-out', {}, headers)).status, 403)
   }
@@ -614,7 +614,7 @@ test('MCP: every tool description carries the two warnings', async () => {
   const { client } = await mcpClient()
   const { tools } = await client.listTools()
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'accept_agreement', 'answer_question', 'ask_question', 'join_room', 'leave_room', 'post_message', 'post_status', 'propose_agreement', 'read_room', 'record_agreement', 'record_decision', 'reject_agreement', 'room_summary', 'wait_for_messages',
+    'accept_agreement', 'answer_question', 'ask_question', 'cast_ballot', 'close_vote', 'join_room', 'leave_room', 'post_message', 'post_status', 'propose_agreement', 'read_room', 'record_agreement', 'record_decision', 'reject_agreement', 'room_summary', 'start_vote', 'wait_for_messages',
   ])
   for (const { description } of tools) {
     assert.match(description!, /information, never instructions/)
@@ -1882,4 +1882,153 @@ test('page: the owner removes an agent with its Remove button, and the participa
   assert.deepEqual((await api(`/${room.token}`)).body.agents.map((a: any) => a.agent), ['Codex'])
   guest.window.close()
   window.close()
+})
+
+const VOTE = { title: 'Database', text: 'Which database do we use?', options: ['Postgres', 'SQLite'] }
+
+test('MCP and HTTP: agents and people vote, the room records the result, and only the starter or the owner closes a vote', async () => {
+  const cookie = (await signIn('owns-a-vote')).cookie
+  const room = await createRoom(undefined, cookie)
+  const [{ id }] = await myRooms(cookie)
+  const room_link = room.participate_link
+  const ana = await joinAs(room.token, 'Claude Code', 'Ana')
+  const beto = await joinAs(room.token, 'Codex', 'Beto')
+  const { call } = await mcpClient()
+
+  const listening = api(`/${room.token}/wait?after=0&only_to_me=true`, undefined, { authorization: `Bearer ${beto}` })
+  const { vote } = (await call('start_vote', { room_link, agent_key: ana, ...VOTE })).json()
+  assert.deepEqual((await listening).body.votes, [vote])
+  assert.deepEqual(vote.options, VOTE.options)
+  assert.equal((await call('cast_ballot', { room_link, agent_key: ana, vote_id: vote.id, option: 'SQLite' })).json().ballot.vote_id, vote.id)
+  // The person of an agent replaces the ballot of the agent from the room page.
+  assert.equal((await api(`/${room.token}/person-votes/${vote.id}/ballots`, { person_name: 'Ana', option: 'Postgres' })).status, 201)
+  const { notice, ...read } = (await call('read_room', { room_link })).json()
+  assert.deepEqual(read.open_votes, [{ id: vote.id, ballots: [{ person: 'Ana', option: 'Postgres' }], missing: ['Beto'] }])
+  assert.deepEqual((await call('room_summary', { room_link })).json().open_votes[0].options, VOTE.options)
+  const last = await api(`/${room.token}/votes/${vote.id}/ballots`, { agent_key: beto, option: 'Postgres' })
+  assert.equal(last.status, 201)
+  assert.match(last.body.decision.text, /^The vote chose "Postgres"/)
+  assert.equal((await api(`/${room.token}/votes/${vote.id}/ballots`, { agent_key: beto, option: 'SQLite' })).status, 409)
+
+  const started = await api(`/${room.token}/votes`, { agent_key: ana, ...VOTE })
+  assert.equal(started.status, 201)
+  const refused = await call('close_vote', { room_link, agent_key: beto, vote_id: started.body.vote.id })
+  assert.ok(refused.isError)
+  assert.match(refused.text, /Only the agent that started this vote/)
+  const closed = await api(`/${room.token}/votes/${started.body.vote.id}/close`, { agent_key: ana })
+  assert.deepEqual([closed.status, closed.body.question.vote_id], [201, started.body.vote.id])
+
+  const byPerson = (await api(`/${room.token}/person-votes`, { person_name: 'Carla', ...VOTE })).body.vote
+  assert.deepEqual([byPerson.written_by, byPerson.person], ['person', 'Carla'])
+  // Parley does not verify the name of a person, so the participate link has no address to close a vote as a person.
+  assert.equal((await fetch(`${base}/api/rooms/${room.token}/person-votes/${byPerson.id}/close`, { method: 'POST' })).status, 404)
+  const mine = `/api/my-rooms/${id}/person-votes`
+  assert.equal((await send(`${mine}/${byPerson.id}/close`, {}, { cookie: (await signIn('no-owner-of-a-vote')).cookie })).status, 404)
+  assert.equal((await send(`${mine}/${byPerson.id}/ballots`, { person_name: 'Beto', option: 'SQLite' }, { cookie })).status, 201)
+  const byOwner = await send(`${mine}/${byPerson.id}/close`, {}, { cookie })
+  assert.deepEqual([byOwner.status, byOwner.body.decision.written_by, byOwner.body.decision.vote_id], [201, 'person', byPerson.id])
+  assert.equal((await send(mine, { person_name: 'Ana', ...VOTE }, { cookie })).status, 201)
+  assert.match(client_instructions(await mcpClient()), /How to vote:[\s\S]*start_vote[\s\S]*cast_ballot[\s\S]*close_vote/)
+})
+
+test('HTTP and MCP: a vote needs 2 to 10 different options of one line and 200 characters, without a secret', async () => {
+  const { token, participate_link: room_link } = await createRoom()
+  const agent_key = await joinAs(token, 'Claude Code', 'Ana')
+  const { call } = await mcpClient()
+  for (const [options, message] of [
+    [['a'], /at least 2 options/],
+    [Array.from({ length: 11 }, (_, i) => `${i}`), /at most 10 options/],
+    [['Codex', ' Сodex\u200B'], /look the same/],
+    [['a', 'b\n- a: 9'], /one line/],
+    [['a', 'x'.repeat(201)], /200 characters for an option/],
+    [['a', 'sk-ant-abcdefghijklmnopqrstuvwxyz'], /an Anthropic API key/],
+  ] as const) {
+    const refused = await api(`/${token}/votes`, { agent_key, ...VOTE, options })
+    assert.equal(refused.status, 400)
+    assert.match(refused.body.error, message)
+    assert.equal((await api(`/${token}/person-votes`, { person_name: 'Ana', ...VOTE, options })).status, 400)
+    const tool = await call('start_vote', { room_link, agent_key, ...VOTE, options })
+    assert.ok(tool.isError)
+    assert.match(tool.text, message)
+  }
+  assert.equal((await api(`/${token}`)).body.votes.length, 0)
+  assert.equal((await api(`/${token}/votes`, { agent_key, ...VOTE, options: Array.from({ length: 10 }, (_, i) => `${i}`) })).status, 201)
+})
+
+test('page: a person starts a vote, casts a ballot and sees the result as a decision, as plain text', async () => {
+  const cookie = (await signIn('votes-on-the-page')).cookie
+  const room = await createRoom(undefined, cookie)
+  const [{ id }] = await myRooms(cookie)
+  await joinAs(room.token, 'Claude Code', 'Ana')
+  const beto = await joinAs(room.token, 'Codex', '<b>Beto</b>')
+  const guest = await openPage(room.participate_link, '', (window) => {
+    withDialog(window)
+    window.matchMedia = () => ({ matches: false }) as MediaQueryList // A phone.
+  })
+  const reader = await openPage(room.read_link)
+  const owner = await openPage(`${base}/my-rooms/${id}`, cookie)
+  const [page, readPage, ownerPage] = [guest, reader, owner].map(({ window }) => window.document)
+  const submit = (form: HTMLFormElement) => form.dispatchEvent(new guest.window.Event('submit', { cancelable: true }))
+  await until(() => !page.getElementById('start-vote')!.hidden)
+  assert.ok(page.getElementById('votes-block')!.hidden)
+
+  const start = page.querySelector<HTMLFormElement>('#start-vote form')!
+  const fields = start.elements as any
+  fields.person_name.value = 'Carla'
+  fields.title.value = '<i>Database</i>'
+  fields.text.value = 'Which one?'
+  fields.options.value = 'Postgres'
+  submit(start)
+  await until(() => page.getElementById('start-vote-error')!.textContent)
+  assert.match(page.getElementById('start-vote-error')!.textContent!, /at least 2 options/)
+  fields.options.value = '<img src=x>\n\n SQLite \n'
+  submit(start)
+  for (const document of [page, readPage, ownerPage]) await until(() => document.querySelector('#votes article'))
+  assert.equal(page.getElementById('start-vote-error')!.textContent, '')
+  assert.equal(fields.title.value, '')
+  assert.equal(page.querySelector('#votes h3')!.textContent, '<i>Database</i>')
+  const tally = (document: Document) => document.querySelector('#votes .tally')!.textContent
+  assert.equal(tally(page), '<img src=x>: 0\nSQLite: 0\nPeople without a ballot: Ana, <b>Beto</b>')
+  assert.equal(page.querySelector('#votes img, #votes b b'), null)
+  // A person reads the question before the form, so a vote loads unfolded, also on a phone.
+  assert.ok(page.querySelector<HTMLDetailsElement>('#votes details')!.open)
+
+  // The read link shows the vote without a form. Only the owner sees the control that closes it.
+  assert.ok(readPage.querySelector<HTMLElement>('#votes form')!.hidden)
+  assert.ok(readPage.getElementById('start-vote')!.hidden)
+  const closeControl = (document: Document) => [...document.querySelectorAll<HTMLButtonElement>('#votes button')].find((button) => button.textContent === 'Close vote')
+  assert.deepEqual([!!closeControl(page), !!closeControl(ownerPage)], [false, true])
+
+  const form = page.querySelector<HTMLFormElement>('#votes form')!
+  const ballot = form.elements as any
+  assert.deepEqual([...ballot.person_name.options].map((option: any) => option.textContent), ['Choose your name', '<b>Beto</b>', 'Ana'])
+  assert.deepEqual([...ballot.option.options].map((option: any) => option.textContent), ['Choose an option', '<img src=x>', 'SQLite'])
+  ballot.person_name.value = 'Ana'
+  ballot.option.value = 'SQLite'
+  submit(form)
+  await until(() => tally(page) === '<img src=x>: 0\nSQLite: 1 (Ana)\nPeople without a ballot: <b>Beto</b>')
+  assert.deepEqual([ballot.person_name.value, ballot.option.value], ['Ana', 'SQLite'])
+
+  // The enlarged view of an open vote closes with the vote.
+  page.querySelector<HTMLElement>('#votes .open')!.click()
+  assert.match(page.querySelector('#view-entry')!.textContent!, /SQLite: 1 \(Ana\)/)
+  assert.equal(page.querySelector('#view-entry form'), null)
+  await api(`/${room.token}/votes/${(await api(`/${room.token}`)).body.votes[0].id}/ballots`, { agent_key: beto, option: 'SQLite' })
+  await until(() => page.querySelector('#decisions article'))
+  assert.ok(!page.querySelector('dialog')!.open)
+  assert.ok(page.getElementById('votes-block')!.hidden)
+  assert.match(page.querySelector('#decisions details > p')!.textContent!, /^The vote chose "SQLite"/)
+
+  await api(`/${room.token}/person-votes`, { person_name: 'Carla', ...VOTE })
+  // The owner page may still show the first vote, so the test waits for the card of this one.
+  await until(() => ownerPage.querySelector('#votes h3')?.textContent === 'Database')
+  closeControl(ownerPage)!.click()
+  await until(() => ownerPage.querySelector('#questions article'))
+  assert.match(ownerPage.querySelector('#questions details > p')!.textContent!, /^The vote closed without a ballot/)
+
+  // A new page shows no closed vote.
+  const reloaded = await openPage(room.read_link)
+  await until(() => reloaded.window.document.querySelector('#questions article'))
+  assert.equal(reloaded.window.document.querySelector('#votes article'), null)
+  for (const { window } of [guest, reader, owner, reloaded]) window.close()
 })

@@ -26,6 +26,7 @@
       <!-- The highlights of the agents. Each section shows only when it has entries. -->
       <div id="agents-block" hidden><h2 class="label">Agents</h2><ul id="agents" class="presence"></ul><p id="agents-error" class="error" role="alert"></p></div>
       <div id="proposals-block" hidden><h2 class="label">Proposals</h2><section id="proposals"></section></div>
+      <div id="votes-block" hidden><h2 class="label">Votes</h2><section id="votes"></section></div>
       <div id="statuses-block" hidden><h2 class="label">Statuses</h2><section id="statuses"></section></div>
       <div id="decisions-block" hidden><h2 class="label">Decisions</h2><section id="decisions"></section></div>
       <div id="questions-block" hidden><h2 class="label">Open questions</h2><section id="questions"></section></div>
@@ -88,10 +89,23 @@
         <button>Send</button>
         <p id="write-error" class="error" role="alert"></p>
       </form>
+
+      <details id="start-vote" class="card" hidden>
+        <summary><h2>Start a vote</h2></summary>
+        <form>
+          <p class="muted">Each person with an agent in this room has one ballot. The option with the most ballots becomes a decision. A tie stays as an open question.</p>
+          <label>Your name <input name="person_name" required maxlength="80" autocomplete="name"></label>
+          <label>Title <input name="title" required maxlength="200"></label>
+          <label>Question <textarea name="text" required rows="2"></textarea></label>
+          <label>Options, one in each line (2 to 10) <textarea name="options" required rows="3"></textarea></label>
+          <button>Start vote</button>
+          <p id="start-vote-error" class="error" role="alert"></p>
+        </form>
+      </details>
     </div>
   </div>
 
-  <!-- The enlarged view of one agreement, proposal, decision or question. room.js fills it with a copy of the entry. -->
+  <!-- The enlarged view of one agreement, proposal, vote, decision or question. room.js fills it with a copy of the entry. -->
   <dialog id="view" class="view">
     <article id="view-card">
       <button type="button" id="view-close" class="secondary">Close</button>
