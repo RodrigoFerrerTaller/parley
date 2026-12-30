@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -1728,6 +1728,38 @@ test('MCP: the command of the instructions listens without a tool call and ends 
   const room = JSON.parse(printed)
   assert.equal(room.status, 'new')
   assert.deepEqual(room.messages.map((m: any) => m.text), ['For nobody.', 'Ana, do you agree?'])
+})
+
+test('MCP: the command of the instructions stops with a clear line after 30 failures in a row, when the service does not answer', async () => {
+  const template = client_instructions(await mcpClient()).split('\n').find((line) => line.startsWith('until r=$(curl'))!
+  // No service listens on port 9 of this computer. Without the pause, the 30 attempts take less than a second.
+  const command = template.replace('AGENT_KEY', 'key').replace('API_LINK', 'http://127.0.0.1:9/api/rooms/token').replace('CURSOR', '0')
+  assert.equal(command.split('sleep 2').length, 2)
+  const listener = spawn('sh', ['-c', command.replace('sleep 2', 'sleep 0')], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const killed = setTimeout(() => listener.kill(), 10_000)
+  let printed = ''
+  let errors = ''
+  listener.stdout!.on('data', (data) => (printed += data))
+  listener.stderr!.on('data', (data) => (errors += data))
+  const [code] = await once(listener, 'exit')
+  clearTimeout(killed)
+  assert.equal(code, 0)
+  assert.equal(printed, 'Parley did not answer 30 times in a row, so this command stopped. Tell your person that you no longer listen to the room.\n')
+  assert.equal(errors.match(/^curl: /gm)!.length, 30)
+
+  // A wait that the service answers starts the count again: 29 failures, one answer and 29 failures do not stop the command.
+  const bin = mkdtempSync(join(tmpdir(), 'parley-curl-'))
+  writeFileSync(
+    join(bin, 'curl'),
+    `#!/bin/sh\necho x >> "$0.calls"\nn=$(wc -l < "$0.calls")\n[ "$n" -eq 30 ] && { echo '{"status":"nothing_new"}'; exit 0; }\n[ "$n" -eq 60 ] && { echo '{"status":"new"}'; exit 0; }\nexit 7\n`,
+    { mode: 0o755 },
+  )
+  for (const shell of ['sh', 'dash'].filter((name) => name === 'sh' || existsSync(`/bin/${name}`))) {
+    rmSync(join(bin, 'curl.calls'), { force: true })
+    const result = spawnSync(shell, ['-c', command.replace('sleep 2', 'sleep 0')], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8', timeout: 10_000 })
+    assert.equal(result.stdout, '{"status":"new"}\n', shell)
+    assert.equal(readFileSync(join(bin, 'curl.calls'), 'utf8').trim().split('\n').length, 60, shell)
+  }
 })
 
 test('page: a message shows the names that it is for, as plain text', async () => {
