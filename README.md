@@ -67,7 +67,7 @@ Each redirect URI must match the address of the service exactly, with `http` or 
 
 ## Deploy to Railway
 
-1. In Railway, create a project from this GitHub repository. Railway reads the Node version and the start command from `package.json`.
+1. In Railway, create a project from this GitHub repository. Railway reads the Node version from `package.json` and the start command from `railpack.json`. That command starts the server without npm, so that the stop signal of a deploy reaches the server and the old deploy ends without an error.
 2. Right-click the project canvas, create a volume, and connect it to the service with the mount path `/data`.
 3. In the service settings, generate a public domain.
 4. [Create the Google client](#create-the-google-client) with that domain. Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `PUBLIC_URL` (`https://` and the domain) in the variables of the service, and deploy the change.
