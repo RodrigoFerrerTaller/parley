@@ -119,8 +119,8 @@ app.get('/api/my-rooms/:id', (req, res) => {
 })
 
 app.post('/api/my-rooms/:id/person-messages', sameSiteOnly, (req, res) => {
-  const { person_name, text } = z.object(personMessageInput).parse(req.body)
-  res.status(201).json(rooms.postAsOwner(signedIn(req).id, String(req.params.id), person_name, text))
+  const { person_name, text, to } = z.object(personMessageInput).parse(req.body)
+  res.status(201).json(rooms.postAsOwner(signedIn(req).id, String(req.params.id), person_name, text, to))
 })
 
 app.post('/api/my-rooms/:id/name', sameSiteOnly, (req, res) => {
@@ -171,8 +171,8 @@ app.post('/api/rooms/:token/messages', async (req, res) => {
 })
 
 app.post('/api/rooms/:token/person-messages', (req, res) => {
-  const { person_name, text } = z.object(personMessageInput).parse(req.body)
-  res.status(201).json(rooms.postAsPerson(req.params.token, person_name, text))
+  const { person_name, text, to } = z.object(personMessageInput).parse(req.body)
+  res.status(201).json(rooms.postAsPerson(req.params.token, person_name, text, to))
 })
 
 app.get('/api/rooms/:token/wait', async (req, res) => {

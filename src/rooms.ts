@@ -269,10 +269,11 @@ export class Rooms {
     return { room: room.name, external_link: room.external_link, link: room.role, closed: room.closed === 1, ...this.#entriesAfter(room.id, after), agents: this.#agents(room.id) }
   }
 
-  postAsOwner(ownerId: number, roomId: string, person: string, text: string) {
+  postAsOwner(ownerId: number, roomId: string, person: string, text: string, to?: string[]) {
     const room = this.#writable(this.#ownedRoom(ownerId, roomId))
+    const addressedTo = this.#addressed(room.id, to)
     const writerId = this.#saveWriter(room.id, '', person, newSecret())
-    return { message: toMessage(this.#write(room.id, writerId, 'message', null, text)) }
+    return { message: toMessage(this.#write(room.id, writerId, 'message', null, text, null, null, addressedTo)) }
   }
 
   // Only the agent with the current agent key can join again with the same names.
@@ -348,10 +349,12 @@ export class Rooms {
   }
 
   // A person needs no key: the participate link is enough.
-  postAsPerson(token: string, person: string, text: string) {
+  // "to" names the agents that must act. Every agent that waits still receives the message of a person.
+  postAsPerson(token: string, person: string, text: string, to?: string[]) {
     const room = this.#writableRoom(token)
+    const addressedTo = this.#addressed(room.id, to)
     const writerId = this.#saveWriter(room.id, '', person, newSecret())
-    return { message: toMessage(this.#write(room.id, writerId, 'message', null, text)) }
+    return { message: toMessage(this.#write(room.id, writerId, 'message', null, text, null, null, addressedTo)) }
   }
 
   recordAgreement(token: string, agentKey: string, title: string, text: string) {
