@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { after, before, test } from 'node:test'
+import { after, afterEach, before, test } from 'node:test'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { JSDOM } from 'jsdom'
@@ -917,8 +917,15 @@ test('HTTP and MCP: a client that reads only messages and agreements gets the sa
   assert.deepEqual(Object.keys(before.read.agreements[0]), ['id', 'written_by', 'agent', 'person', 'time', 'text', 'title'])
 })
 
-const openPage = (url: string, cookie = '', prepare?: (window: JSDOM['window']) => void) =>
-  JSDOM.fromURL(url, {
+// A failed assertion must not leave a room polling the server after its test.
+const pages = new Set<JSDOM>()
+afterEach(() => {
+  for (const page of pages) if (page.window.document) page.window.close()
+  pages.clear()
+})
+
+async function openPage(url: string, cookie = '', prepare?: (window: JSDOM['window']) => void) {
+  const page = await JSDOM.fromURL(url, {
     runScripts: 'dangerously',
     resources: 'usable',
     beforeParse(window) {
@@ -926,6 +933,14 @@ const openPage = (url: string, cookie = '', prepare?: (window: JSDOM['window']) 
       prepare?.(window)
     },
   })
+  pages.add(page)
+  // fromURL returns before the external scripts build the workspace. The
+  // initial API request is independent, so tests can still hold it open.
+  if (page.window.document.readyState !== 'complete') {
+    await new Promise<void>(resolve => page.window.addEventListener('load', () => resolve(), { once: true }))
+  }
+  return page
+}
 
 async function until(condition: () => unknown, ms = 5000) {
   const end = Date.now() + ms
