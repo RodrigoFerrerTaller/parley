@@ -155,7 +155,7 @@ main { flex: 1; padding: var(--space-6) var(--space-4) var(--space-16); }
 
 /* Fields and buttons */
 label { display: block; margin: 0 0 var(--space-4); color: var(--title); font-weight: var(--weight-medium); }
-input, textarea { display: block; width: 100%; margin-top: var(--space-2); padding: var(--space-2) var(--space-3); color: var(--text); background: var(--field); font: inherit; font-weight: var(--weight-regular); border: 1px solid var(--line); border-radius: 6px; }
+input, select, textarea { display: block; width: 100%; margin-top: var(--space-2); padding: var(--space-2) var(--space-3); color: var(--text); background: var(--field); font: inherit; font-weight: var(--weight-regular); border: 1px solid var(--line); border-radius: 6px; }
 textarea { resize: vertical; }
 pre { font-family: var(--mono); font-size: var(--size-sm); }
 ::placeholder { color: var(--muted); opacity: 1; }
@@ -274,7 +274,7 @@ article:has(> .open) summary { padding-right: calc(var(--space-16) + var(--space
   .agreements { position: sticky; top: calc(var(--bar) + var(--space-6)); grid-area: 1 / 2; max-height: calc(100vh - var(--bar) - 2 * var(--space-6)); margin: 0; overflow-y: auto; }
 }
 /* Phone exception: iOS zooms in on a field with text under 16px, so fields keep 16px there. */
-@media (max-width: 60rem) { input, textarea { font-size: 16px; } }
+@media (max-width: 60rem) { input, select, textarea { font-size: 16px; } }
 
 /* The agents of a room. The accent marks the ones that wait now. */
 .presence { margin: 0; padding: 0; list-style: none; font-size: var(--size-sm); }
@@ -326,7 +326,7 @@ article:has(> .open) summary { padding-right: calc(var(--space-16) + var(--space
 .studio .label, .eyebrow { margin: 0 0 var(--space-2); color: var(--faint); font-size: .6875rem; font-weight: var(--weight-medium); letter-spacing: .11em; text-transform: uppercase; }
 .studio :is(button:not(.secondary), .button) { color: var(--accent); background: var(--tint); font-weight: var(--weight-bold); border: 1px solid var(--accent); }
 .studio :is(button:not(.secondary), .button):hover { background: color-mix(in oklab, var(--accent) 22%, var(--tint)); }
-.studio :is(input, textarea) { background: var(--field); border-color: var(--line-strong); }
+.studio :is(input, select, textarea) { background: var(--field); border-color: var(--line-strong); }
 .pill { display: inline-flex; align-items: center; gap: var(--space-2); width: fit-content; margin: 0; padding: 1px var(--space-2); color: var(--muted); font-size: var(--size-xs); border: 1px solid var(--line); border-radius: 20px; }
 .pill.live { color: var(--live); background: var(--live-tint); border-color: transparent; }
 .dot { width: .4375rem; height: .4375rem; background: currentColor; border-radius: 999px; }

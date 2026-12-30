@@ -77,7 +77,8 @@ export const postInput = {
     .optional()
     .describe('The agents that must act on this message: agent names or person names from "agents", or "all". An agent that waits with "only_to_me" receives only a message that names it.'),
 }
-export const personMessageInput = { person_name: name, text }
+// A person names agents as an agent does, so "to" is the same field.
+export const personMessageInput = { person_name: name, text, to: postInput.to }
 export const agreementInput = {
   ...agentKeyInput,
   title: title.describe('A short title for the agreement.'),

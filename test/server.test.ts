@@ -1293,6 +1293,52 @@ test('page: the participate link shows the setup steps and lets a person write',
   window.close()
 })
 
+test('page and HTTP: a person names the agent that must act on a message, and an unknown name is refused', async () => {
+  const cookie = (await signIn('names-an-agent')).cookie
+  const room = await createRoom(undefined, cookie)
+  await joinAs(room.token, '<i>Claude Code</i>', 'Ana')
+  await joinAs(room.token, 'Codex', 'Beto')
+  await joinAs(room.token, 'Codex', 'Carla')
+  const { window } = await openPage(room.participate_link)
+  const { document } = window
+  const select = document.querySelector<HTMLSelectElement>('#write [name=to]')!
+  await until(() => select.options.length === 4)
+  assert.deepEqual([...select.options].map((option) => option.textContent), ['Every agent', '<i>Claude Code</i> · Ana', 'Codex · Beto', 'Codex · Carla'])
+  assert.equal(select.querySelector('i'), null)
+  // Two agents have the agent name "Codex", so the person name tells them apart.
+  assert.deepEqual([...select.options].map((option) => option.value), ['', '<i>Claude Code</i>', 'Beto', 'Carla'])
+
+  const write = (text: string) => {
+    document.querySelector<HTMLTextAreaElement>('[name=text]')!.value = text
+    document.querySelector<HTMLButtonElement>('#write button')!.click()
+  }
+  document.querySelector<HTMLInputElement>('[name=person_name]')!.value = 'Dora'
+  write('For every agent.')
+  await until(() => document.querySelectorAll('#messages article').length === 1)
+  select.value = 'Carla'
+  write('Carla, use cents.')
+  await until(() => document.querySelectorAll('#messages article').length === 2)
+  const [plain, named] = [...document.querySelectorAll('#messages article header')]
+  assert.doesNotMatch(plain.textContent!, / · to /)
+  assert.match(named.textContent!, /^Person Dora · .* · to Carla$/)
+  // The page reads the room every 2 seconds. The choice stays for the next message.
+  await new Promise((resolve) => setTimeout(resolve, 2500))
+  assert.equal(select.value, 'Carla')
+  window.close()
+
+  assert.deepEqual((await api(`/${room.token}`)).body.messages.map((m: any) => m.to ?? null), [null, ['Carla']])
+  const [{ id }] = await myRooms(cookie)
+  const asOwner = await send(`/api/my-rooms/${id}/person-messages`, { person_name: 'Dora', text: 'Beto, answer.', to: ['Beto'] }, { cookie })
+  assert.equal(asOwner.status, 201)
+  assert.deepEqual(asOwner.body.message.to, ['Beto'])
+  for (const path of [`/api/rooms/${room.token}/person-messages`, `/api/my-rooms/${id}/person-messages`]) {
+    const refused = await send(path, { person_name: 'Dora', text: 'Zoe?', to: ['Zoe'] }, { cookie })
+    assert.equal(refused.status, 404)
+    assert.match(refused.body.error, /"Zoe".*did not save/)
+  }
+  assert.equal((await api(`/${room.token}`)).body.messages.length, 3)
+})
+
 test('page: the home says what Parley gives a team, and a signed-in person sees the rooms without the pitch', async () => {
   const { window } = await openPage(`${base}/`)
   const { document } = window
