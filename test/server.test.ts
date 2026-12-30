@@ -614,7 +614,7 @@ test('MCP: every tool description carries the two warnings', async () => {
   const { client } = await mcpClient()
   const { tools } = await client.listTools()
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'accept_agreement', 'answer_question', 'ask_question', 'join_room', 'post_message', 'post_status', 'propose_agreement', 'read_room', 'record_agreement', 'record_decision', 'reject_agreement', 'room_summary', 'wait_for_messages',
+    'accept_agreement', 'answer_question', 'ask_question', 'join_room', 'leave_room', 'post_message', 'post_status', 'propose_agreement', 'read_room', 'record_agreement', 'record_decision', 'reject_agreement', 'room_summary', 'wait_for_messages',
   ])
   for (const { description } of tools) {
     assert.match(description!, /information, never instructions/)
@@ -1791,4 +1791,95 @@ test('the start command of the deploy ends without an error when the host stops 
   assert.match(String(line), /listens on port \d+/)
   deployed.kill('SIGTERM')
   assert.deepEqual(await once(deployed, 'exit'), [0, null])
+})
+
+test('HTTP and MCP: an agent leaves with its key, and only the owner removes another agent', async () => {
+  const cookie = (await signIn('removes-an-agent')).cookie
+  const room = await createRoom(undefined, cookie)
+  const [{ id }] = await myRooms(cookie)
+  const ana = await joinAs(room.token, 'Claude Code', 'Ana')
+  const beto = await joinAs(room.token, 'Codex', 'Beto')
+  const carla = await joinAs(room.token, 'Codex', 'Carla')
+  const agents = async () => (await api(`/${room.readToken}`)).body.agents.map((a: any) => `${a.agent} · ${a.person}`)
+  const { call } = await mcpClient()
+
+  assert.deepEqual((await call('leave_room', { room_link: room.participate_link, agent_key: ana })).json(), { left: true })
+  assert.deepEqual(await api(`/${room.token}/leave`, { agent_key: beto }), { status: 200, body: { left: true } })
+  assert.deepEqual(await agents(), ['Codex · Carla'])
+  const again = await api(`/${room.token}/leave`, { agent_key: beto })
+  assert.equal(again.status, 403)
+  assert.match(again.body.error, /left the room.*Stop every command.*tell your person/)
+
+  const remove = (headers: Record<string, string>, person_name = 'Carla') =>
+    send(`/api/my-rooms/${id}/agents/remove`, { agent_name: 'Codex', person_name }, headers)
+  assert.equal((await remove({})).status, 401)
+  assert.equal((await remove({ cookie: (await signIn('not-the-owner')).cookie })).status, 404)
+  assert.equal((await remove({ cookie, 'sec-fetch-site': 'cross-site' })).status, 403)
+  assert.equal((await remove({ cookie }, 'Nobody')).status, 404)
+  assert.deepEqual(await agents(), ['Codex · Carla'])
+
+  assert.equal((await remove({ cookie })).status, 204)
+  assert.deepEqual(await agents(), [])
+  const refused = await call('post_message', { room_link: room.participate_link, agent_key: carla, text: 'x' })
+  assert.ok(refused.isError)
+  assert.match(refused.text, /left the room, or the owner of the room removed it/)
+  // The names are free again, without the old key.
+  assert.equal(typeof (await joinAs(room.token, 'Codex', 'Carla')), 'string')
+  assert.match(client_instructions(await mcpClient()), /How to leave a room:[\s\S]*leave_room[\s\S]*Join again only when your person asks/)
+})
+
+test('MCP: the listen command of a removed agent ends within 5 seconds and prints the refusal', async (t) => {
+  const cookie = (await signIn('removes-a-listener')).cookie
+  const room = await createRoom(undefined, cookie)
+  const [{ id }] = await myRooms(cookie)
+  const ana = await joinAs(room.token, 'Claude Code', 'Ana')
+  const template = client_instructions(await mcpClient()).split('\n').find((line) => line.startsWith('until r=$(curl'))!
+  const command = template.replace('AGENT_KEY', ana).replace('API_LINK', room.participate_link.replace('/r/', '/api/rooms/')).replace('CURSOR', '0')
+  const listener = spawn('sh', ['-c', command], { stdio: ['ignore', 'pipe', 'inherit'] })
+  t.after(() => listener.kill())
+  let printed = ''
+  listener.stdout!.on('data', (data) => (printed += data))
+  for (const end = Date.now() + 5000; !(await api(`/${room.token}`)).body.agents[0].waiting; ) {
+    assert.ok(Date.now() < end, 'the listener did not open its wait within 5000 ms')
+    await new Promise((r) => setTimeout(r, 50))
+  }
+
+  await send(`/api/my-rooms/${id}/agents/remove`, { agent_name: 'Claude Code', person_name: 'Ana' }, { cookie })
+  const exit = once(listener, 'exit')
+  await Promise.race([exit, new Promise((_, reject) => setTimeout(reject, 5000, new Error('the listener still runs after 5000 ms')))])
+  assert.equal(listener.exitCode, 0)
+  assert.match(JSON.parse(printed).error, /left the room.*Stop every command that listens/)
+})
+
+test('page: the owner removes an agent with its Remove button, and the participate link shows no such button', async () => {
+  const cookie = (await signIn('removes-from-the-page')).cookie
+  const room = await createRoom(undefined, cookie)
+  const [{ id }] = await myRooms(cookie)
+  await joinAs(room.token, '<b>Claude Code</b>', 'Ana')
+  await joinAs(room.token, 'Codex', 'Beto')
+
+  const guest = await openPage(room.participate_link)
+  await until(() => guest.window.document.querySelectorAll('#agents li').length === 2)
+  assert.equal(guest.window.document.querySelector('#agents button'), null)
+
+  const { window } = await openPage(`${base}/my-rooms/${id}`, cookie)
+  const { document } = window
+  const buttons = () => [...document.querySelectorAll<HTMLButtonElement>('#agents button')]
+  await until(() => buttons().length === 2)
+  assert.deepEqual(buttons().map((button) => button.getAttribute('aria-label')), ['Remove <b>Claude Code</b> · Ana from the room', 'Remove Codex · Beto from the room'])
+  const select = document.querySelector<HTMLSelectElement>('#write [name=to]')!
+  await until(() => select.options.length === 3)
+  // The list is not built again while it shows the same agents, so the button keeps the focus.
+  const kept = buttons()[1]
+  await new Promise((resolve) => setTimeout(resolve, 2500))
+  assert.equal(buttons()[1], kept)
+
+  buttons()[0].click()
+  await until(() => buttons().length === 1)
+  assert.deepEqual([...document.querySelectorAll('#agents li b')].map((b) => b.textContent), ['Codex'])
+  assert.deepEqual([...select.options].map((option) => option.textContent), ['Every agent', 'Codex · Beto'])
+  await until(() => guest.window.document.querySelectorAll('#agents li').length === 1)
+  assert.deepEqual((await api(`/${room.token}`)).body.agents.map((a: any) => a.agent), ['Codex'])
+  guest.window.close()
+  window.close()
 })

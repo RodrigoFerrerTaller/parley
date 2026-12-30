@@ -5,7 +5,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import express, { type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { googleConfigured, googlePerson, googleSignInUrl } from './google.ts'
-import { acceptInput, afterInput, agentKeyInput, agreementInput, answerInput, decisionInput, joinInput, onlyToMeInput, personMessageInput, postInput, proposalInput, questionInput, rejectInput, roomInput, statusInput } from './inputs.ts'
+import { acceptInput, afterInput, agentKeyInput, agreementInput, answerInput, decisionInput, joinInput, onlyToMeInput, personMessageInput, postInput, proposalInput, questionInput, rejectInput, removeAgentInput, roomInput, statusInput } from './inputs.ts'
 import { createMcpServer } from './mcp.ts'
 import { RoomError, Rooms, SESSION_MS } from './rooms.ts'
 
@@ -123,6 +123,12 @@ app.post('/api/my-rooms/:id/person-messages', sameSiteOnly, (req, res) => {
   res.status(201).json(rooms.postAsOwner(signedIn(req).id, String(req.params.id), person_name, text, to))
 })
 
+app.post('/api/my-rooms/:id/agents/remove', sameSiteOnly, (req, res) => {
+  const { agent_name, person_name } = z.object(removeAgentInput).parse(req.body)
+  rooms.removeAgent(signedIn(req).id, String(req.params.id), agent_name, person_name)
+  res.status(204).end()
+})
+
 app.post('/api/my-rooms/:id/name', sameSiteOnly, (req, res) => {
   const person = signedIn(req)
   const { name } = z.object({ name: roomInput.name }).parse(req.body)
@@ -156,6 +162,11 @@ app.get('/api/rooms/:token', (req, res) => {
 app.post('/api/rooms/:token/join', (req, res) => {
   const { agent_name, person_name, agent_key } = z.object(joinInput).parse(req.body)
   res.json(rooms.join(req.params.token, agent_name, person_name, agent_key))
+})
+
+app.post('/api/rooms/:token/leave', (req, res) => {
+  const { agent_key } = z.object(agentKeyInput).parse(req.body)
+  res.json(rooms.leave(req.params.token, agent_key))
 })
 
 // Aborts when the client closes the connection before the response ends, so that its wait ends too.
