@@ -2588,3 +2588,59 @@ test('page: the connect prompt of a signed-in person has an account code, and th
     assert.doesNotMatch(byId('invitation').textContent!, /account_code/)
   }
 })
+
+test('page: a person chooses the system, light or dark theme, and the choice stays in the browser', async () => {
+  const { window } = await openPage(`${base}/`)
+  const { document } = window
+  const toggles = () => [...document.querySelectorAll<HTMLButtonElement>('.theme-toggle')]
+  await until(() => toggles().length && toggles().every((button) => /System/.test(button.getAttribute('aria-label') ?? '')))
+  // The welcome page, the list of rooms and the example room each have the control.
+  assert.equal(toggles().length, 3)
+  const next = () => {
+    toggles()[0].click()
+    return [document.documentElement.dataset.theme, window.localStorage.getItem('parley:theme'), toggles().map((button) => button.getAttribute('aria-label')!.split('.')[0])]
+  }
+  assert.deepEqual(next(), ['light', 'light', Array(3).fill('Theme: Light')])
+  assert.deepEqual(next(), ['dark', 'dark', Array(3).fill('Theme: Dark')])
+  assert.deepEqual(next(), [undefined, 'system', Array(3).fill('Theme: System')])
+
+  const room = await createRoom()
+  const chosen = await openPage(room.read_link, '', (window) => window.localStorage.setItem('parley:theme', 'dark'))
+  assert.equal(chosen.window.document.documentElement.dataset.theme, 'dark')
+  await until(() => chosen.window.document.querySelector('.account-row .theme-toggle')?.getAttribute('aria-label')?.startsWith('Theme: Dark'))
+  const unknown = await openPage(room.read_link, '', (window) => window.localStorage.setItem('parley:theme', 'pink'))
+  assert.equal(unknown.window.document.documentElement.dataset.theme, undefined)
+})
+
+test('the stylesheets follow a chosen theme: the colors by color-scheme, and each dark drawing by both selectors', () => {
+  const style = readFileSync('public/style.css', 'utf8')
+  assert.match(style, /:root\[data-theme=light\] \{ color-scheme: light; \}/)
+  assert.match(style, /:root\[data-theme=dark\] \{ color-scheme: dark; \}/)
+  let rules = 0
+  for (const file of ['style', 'board', 'access', 'welcome']) {
+    const css = readFileSync(`public/${file}.css`, 'utf8')
+    for (const [, block] of css.matchAll(/prefers-color-scheme: dark\) \{\n([\s\S]*?)\n\}/g)) {
+      for (const [, selectors, declarations] of block.matchAll(/^  (.*) (\{.*\})$/gm)) {
+        rules++
+        for (const selector of selectors.split(', ')) {
+          assert.ok(selector.startsWith(':root:not([data-theme=light]) '), `${file}: ${selector}`)
+          // The same rule applies when the person chose dark on a light system.
+          assert.ok(css.includes(`${selectors.replaceAll(':root:not([data-theme=light])', ':root[data-theme=dark]')} ${declarations}`), `${file}: ${selector}`)
+        }
+      }
+    }
+  }
+  assert.equal(rules, 7)
+})
+
+test('page: a signed-in person who opens a shared link sees the name of the account, not Guest', async () => {
+  const room = await createRoom()
+  const { window } = await openPage(room.participate_link, (await signIn('Vera')).cookie)
+  const { document } = window
+  await until(() => document.getElementById('my-name')!.textContent === 'Vera')
+  assert.equal(document.querySelector<HTMLInputElement>('#write [name=person_name]')!.value, 'Vera')
+  const guest = await openPage(room.participate_link)
+  await until(() => !guest.window.document.getElementById('write')!.hidden)
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  assert.equal(guest.window.document.getElementById('my-name')!.textContent, 'Guest')
+})

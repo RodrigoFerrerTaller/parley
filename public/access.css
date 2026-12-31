@@ -131,9 +131,14 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  .access-agent select { background-image: url('art/down-dark.svg'); }
-  #manage .intro { background-image: linear-gradient(90deg, #242140 calc(100% - 280px), transparent calc(100% - 145px)), url('art/valley-dark.svg'); }
+  :root:not([data-theme=light]) .access-agent select { background-image: url('art/down-dark.svg'); }
+  :root:not([data-theme=light]) #manage .intro { background-image: linear-gradient(90deg, #242140 calc(100% - 280px), transparent calc(100% - 145px)), url('art/valley-dark.svg'); }
 }
+:root[data-theme=dark] .access-agent select { background-image: url('art/down-dark.svg'); }
+:root[data-theme=dark] #manage .intro { background-image: linear-gradient(90deg, #242140 calc(100% - 280px), transparent calc(100% - 145px)), url('art/valley-dark.svg'); }
 @media (max-width: 560px) and (prefers-color-scheme: dark) {
-  #manage .intro { background-image: linear-gradient(90deg, #242140 calc(100% - 138px), transparent calc(100% - 64px)), url('art/valley-dark.svg'); }
+  :root:not([data-theme=light]) #manage .intro { background-image: linear-gradient(90deg, #242140 calc(100% - 138px), transparent calc(100% - 64px)), url('art/valley-dark.svg'); }
+}
+@media (max-width: 560px) {
+  :root[data-theme=dark] #manage .intro { background-image: linear-gradient(90deg, #242140 calc(100% - 138px), transparent calc(100% - 64px)), url('art/valley-dark.svg'); }
 }

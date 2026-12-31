@@ -28,6 +28,7 @@ workspace.innerHTML = `
     <div class="account-row">
       <span id="my-face"></span>
       <div><strong id="my-name">Guest</strong><small id="my-role"></small></div>
+      <button type="button" class="open icon theme-toggle"></button>
       ${demo ? '<button class="icon" id="help" data-icon="help" aria-label="How Parley works" title="How Parley works"></button>'
       : '<a href="/#my-rooms" id="manage-rooms" class="icon" data-icon="settings" title="Manage rooms" aria-label="Manage rooms"></a>'}
     </div>
@@ -198,6 +199,9 @@ const icons = {
   send: 'M21.5 2.5 3 10l8 3 3 8zM11 13 21 3',
   code: 'm7 7-5 5 5 5m10 0 5-5-5-5M14 4l-4 16',
   expand: 'M14 4h6v6m0-6-7 7M10 20H4v-6m0 6 7-7',
+  sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4m11.4-11.4 1.4-1.4',
+  moon: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z',
+  monitor: 'M4 4h16q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V6q0-2 2-2M8 21h8m-4-4v4',
   copy: 'M9 8h10q2 0 2 2v9q0 2-2 2H9q-2 0-2-2v-9q0-2 2-2M3 15V5q0-2 2-2h10',
 }
 

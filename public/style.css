@@ -243,6 +243,7 @@ kbd { font: 12px system-ui, sans-serif; margin-left: auto; color: var(--muted); 
 .account-row strong { font-weight: 640; color: var(--title); }
 .account-row small { font-size: 12px; color: var(--muted); }
 .account-row .icon { margin-left: auto; }
+.account-row .theme-toggle + .icon { margin-left: 0; }
 #my-face .face { width: 36px; height: 36px; }
 
 /* People are circular. Each agent has a stable square avatar in the feed and directory. */
@@ -491,7 +492,12 @@ pre code { display: block; padding: 11px 16px 13px; font: 13px/1.6 var(--mono); 
   #write { padding-block: 4px; }
 }
 
-/* light-dark() takes colors only, so the drawings change here. */
+/* theme.js sets data-theme when a person chooses a theme. light-dark() follows color-scheme. */
+:root[data-theme=light] { color-scheme: light; }
+:root[data-theme=dark] { color-scheme: dark; }
+
+/* light-dark() takes colors only, so each drawing changes here: once for the system, once for the choice. */
 @media (prefers-color-scheme: dark) {
-  .scenery, .welcome-art, .intro { background-image: url('art/valley-dark.svg'); }
+  :root:not([data-theme=light]) .scenery, :root:not([data-theme=light]) .welcome-art, :root:not([data-theme=light]) .intro { background-image: url('art/valley-dark.svg'); }
 }
+:root[data-theme=dark] .scenery, :root[data-theme=dark] .welcome-art, :root[data-theme=dark] .intro { background-image: url('art/valley-dark.svg'); }
