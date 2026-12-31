@@ -139,13 +139,13 @@ async function loadChannels(name) {
     const me = await (await fetch('/api/me')).json()
     if (!me.name) return
     signedInName = me.name
-    // Only prefill a view that needs the session. A shared link should never disclose the account name.
-    if ((owner || member) && !form.elements.person_name.value) {
+    // The name of the account stays in this browser until the person sends something.
+    if (!form.elements.person_name.value) {
       form.elements.person_name.value = me.name
       updateIdentity()
     }
     const voter = byId('start-vote').querySelector('form').elements.person_name
-    if ((owner || member) && !voter.value) voter.value = me.name
+    if (!voter.value) voter.value = me.name
     const response = await fetch('/api/my-rooms')
     if (!response.ok) return
     const { rooms } = await response.json()
