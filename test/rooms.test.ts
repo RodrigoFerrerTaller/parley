@@ -1126,3 +1126,106 @@ test('voting respects channel roles and closes after the owner removes the last 
   assert.match(result.decisions[0].text, /chose "Postgres"/)
   rooms.close()
 })
+
+const linkedRoom = () => {
+  const { rooms, token, readToken, ana, beto } = roomWithTwoAgents()
+  const [owner, person] = [signIn(rooms, 'Ana'), signIn(rooms, 'Beto')]
+  const { account_code } = rooms.accountCode(person)
+  rooms.linkAccount(token, beto, account_code)
+  const [{ id, my_agents }] = rooms.joinedBy(person)
+  return { rooms, token, readToken, ana, beto, owner, person, account_code, access: { personId: person, roomId: String(id) }, agentId: my_agents[0].id }
+}
+
+test('an account code works once, for 15 minutes, and a refused join does not use it', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 })
+  const { rooms, token, ana, beto } = roomWithTwoAgents()
+  const person = signIn(rooms, 'Beto')
+  const { account_code } = rooms.accountCode(person)
+  assert.throws(() => rooms.join(token, 'Codex', 'Beto', undefined, account_code), { status: 409 })
+  rooms.join(token, 'Gemini', 'Beto', undefined, account_code)
+  assert.deepEqual(rooms.joinedBy(person)[0].my_agents.map((row) => row.agent), ['Gemini'])
+  assert.throws(() => rooms.linkAccount(token, beto, account_code), { status: 400, message: /not valid/ })
+  const late = rooms.accountCode(person).account_code
+  t.mock.timers.tick(15 * 60_000)
+  assert.throws(() => rooms.linkAccount(token, beto, late), { status: 400, message: /not valid/ })
+  // The refused join leaves no agent behind.
+  assert.throws(() => rooms.join(token, 'Zed', 'Beto', undefined, late), { status: 400 })
+  assert.ok(!rooms.read(token).agents.some((row) => row.agent === 'Zed'))
+  rooms.post(token, ana, 'still works')
+})
+
+test('a link needs the participate link and the agent key, and an agent does not move to another account', () => {
+  const { rooms, token, readToken, beto, person } = linkedRoom()
+  const other = signIn(rooms, 'Eva')
+  assert.throws(() => rooms.linkAccount(readToken, beto, rooms.accountCode(person).account_code), { status: 403, message: /read link/ })
+  assert.throws(() => rooms.linkAccount(token, 'wrong', rooms.accountCode(other).account_code), { status: 403 })
+  assert.throws(() => rooms.linkAccount(token, beto, rooms.accountCode(other).account_code), { status: 409 })
+  // A refused join with the current key keeps that key.
+  assert.throws(() => rooms.join(token, 'Codex', 'Beto', beto, rooms.accountCode(other).account_code), { status: 409 })
+  rooms.post(token, beto, 'same key')
+  assert.deepEqual(rooms.joinedBy(other), [])
+  // A new key keeps the account.
+  rooms.join(token, 'Codex', 'Beto', beto)
+  assert.equal(rooms.joinedBy(person).length, 1)
+})
+
+test('the access of an account ends with its agent, and the next agent with the same names does not get it', () => {
+  for (const end of ['disconnect', 'leave', 'owner'] as const) {
+    const { rooms, token, beto, owner, person, access, agentId } = linkedRoom()
+    if (end === 'disconnect') rooms.disconnect(access, agentId)
+    if (end === 'leave') rooms.leave(token, beto)
+    if (end === 'owner') rooms.removeAgent(owner, access.roomId, 'Codex', 'Beto')
+    assert.throws(() => rooms.post(token, beto, 'x'), { status: 403 }, end)
+    rooms.join(token, 'Codex', 'Beto')
+    assert.deepEqual(rooms.joinedBy(person), [], end)
+    assert.throws(() => rooms.readJoined(access), { status: 404 }, end)
+  }
+})
+
+test('new links of a room end the access of every account', () => {
+  const replaced = linkedRoom()
+  replaced.rooms.replaceLinks(replaced.owner, replaced.access.roomId)
+  assert.throws(() => replaced.rooms.readJoined(replaced.access), { status: 404 })
+  const removed = linkedRoom()
+  const claude = removed.rooms.access(removed.owner, removed.access.roomId).agents.find((row) => row.agent === 'Claude Code')!
+  removed.rooms.removeAgentAndReplaceLinks(removed.owner, removed.access.roomId, claude.id)
+  assert.throws(() => removed.rooms.readJoined(removed.access), { status: 404 })
+})
+
+test('a member writes as with the participate link, also not in a closed room or when the owner paused people', () => {
+  const { rooms, owner, access, agentId } = linkedRoom()
+  rooms.postAsPerson(access, 'Beto', 'hello')
+  rooms.savePersonTicket(access, 'Beto', { title: 'Task' })
+  assert.equal(rooms.readJoined(access).messages.at(-1)!.text, 'hello')
+  rooms.setAccess(owner, access.roomId, { allow_people: false })
+  assert.throws(() => rooms.postAsPerson(access, 'Beto', 'x'), { status: 403 })
+  assert.throws(() => rooms.savePersonTicket(access, 'Beto', { title: 'x' }), { status: 403 })
+  rooms.setAccess(owner, access.roomId, { allow_people: true })
+  rooms.setClosed(owner, access.roomId, true)
+  assert.throws(() => rooms.postAsPerson(access, 'Beto', 'x'), { status: 403, message: /closed/ })
+  rooms.disconnect(access, agentId)
+  assert.equal(rooms.access(owner, access.roomId).agents.length, 1)
+})
+
+test('Disconnect ends the open wait of the agent', async () => {
+  const { rooms, token, beto, access, agentId } = linkedRoom()
+  const waiting = rooms.wait(token, 0, beto)
+  rooms.disconnect(access, agentId)
+  await assert.rejects(waiting, { status: 403 })
+})
+
+test('a database from before the accounts of agents opens and keeps its rooms', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'parley-')), 'parley.db')
+  const { rooms, token, beto } = roomWithTwoAgents(path)
+  rooms.post(token, beto, 'hello')
+  rooms.close()
+  const old = new DatabaseSync(path)
+  old.exec('PRAGMA foreign_keys = OFF; DROP INDEX agents_by_account; ALTER TABLE agents DROP COLUMN account_id; DROP TABLE account_codes')
+  old.close()
+  const reopened = new Rooms(path)
+  assert.equal(reopened.read(token).messages[0].text, 'hello')
+  const person = signIn(reopened, 'Beto')
+  reopened.linkAccount(token, beto, reopened.accountCode(person).account_code)
+  assert.equal(reopened.joinedBy(person).length, 1)
+  reopened.close()
+})

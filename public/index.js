@@ -172,6 +172,61 @@ async function showRooms() {
   }
 }
 
+async function showJoined() {
+  try {
+    const { rooms } = await request('/api/joined-rooms')
+    byId('no-joined').hidden = rooms.length > 0
+    byId('joined').replaceChildren(...rooms.map((room) => {
+      const item = element('li', '')
+      const text = element('div', '')
+      text.append(element('b', room.name))
+      if (room.closed) text.append(' ', marked('span', 'tag', 'Closed'))
+      text.append(element('small', room.last_activity === null
+        ? 'No activity yet'
+        : `last activity ${new Date(room.last_activity).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })}`))
+      const actions = marked('span', 'actions', '')
+      const open = marked('a', 'button secondary', 'Open')
+      open.href = '/joined-rooms/' + room.id
+      actions.append(open)
+      for (const agent of room.my_agents) {
+        const button = marked('button', 'secondary', 'Disconnect ' + agentLabel(agent))
+        button.type = 'button'
+        button.onclick = () => ask(disconnectQuestion(agent, room.name), 'Disconnect', () => disconnect(room, agent))
+        actions.append(button)
+      }
+      item.append(text, actions)
+      return item
+    }))
+  } catch (error) {
+    byId('rooms-error').textContent = error.message
+  }
+}
+
+async function disconnect(room, agent) {
+  byId('confirm').hidden = true
+  byId('rooms-error').textContent = ''
+  try {
+    await request(`/api/joined-rooms/${room.id}/agents/${agent.id}/disconnect`, {})
+  } catch (error) {
+    byId('rooms-error').textContent = error.message
+  }
+  showJoined()
+}
+
+byId('link-agent').addEventListener('click', async () => {
+  byId('rooms-error').textContent = ''
+  try {
+    byId('link-prompt').textContent = linkPrompt((await request('/api/account-codes', {})).account_code)
+    byId('link-code').hidden = false
+  } catch (error) {
+    byId('rooms-error').textContent = error.message
+  }
+})
+// The person comes back to this page after the agent used the code.
+addEventListener('focus', () => {
+  if (!byId('link-code').hidden) showJoined()
+})
+
 byId('create').addEventListener('submit', async (event) => {
   event.preventDefault()
   const form = new FormData(event.target)
@@ -222,7 +277,10 @@ async function start() {
     // A signed-in person came to work with rooms, so the page does not repeat the pitch.
     byId('pitch').hidden = byId('how').hidden = name !== null
     byId('person').textContent = name
-    if (name !== null) showRooms()
+    if (name !== null) {
+      showRooms()
+      showJoined()
+    }
     else initWelcome(sign_in_configured)
     if (name && location.hash === '#create') byId('create').elements.name.focus()
     // The section loads hidden, so the browser does not jump to it by itself.

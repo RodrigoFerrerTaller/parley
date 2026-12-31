@@ -117,7 +117,7 @@ function sharedChannels() {
         if (!dialog.open) return
         if (!response.ok) throw new Error('Check the room link and try again.')
         const data = await response.json()
-        if (!owner) links.set(location.pathname, byId('name').textContent)
+        if (!owner && !member) links.set(location.pathname, byId('name').textContent)
         links.set(url.pathname, data.room)
         sessionStorage.setItem(key, JSON.stringify([...links]))
       } catch {
@@ -129,25 +129,36 @@ function sharedChannels() {
   }
 }
 
+// The name of the account, or undefined for a guest.
+let signedInName
+
 async function loadChannels(name) {
   channelLink(name, location.pathname, true)
   sharedChannels()
   try {
     const me = await (await fetch('/api/me')).json()
     if (!me.name) return
-    // Only prefill the private owner view. A shared link should never disclose the account name.
-    if (owner && !form.elements.person_name.value) {
+    signedInName = me.name
+    // Only prefill a view that needs the session. A shared link should never disclose the account name.
+    if ((owner || member) && !form.elements.person_name.value) {
       form.elements.person_name.value = me.name
       updateIdentity()
     }
     const voter = byId('start-vote').querySelector('form').elements.person_name
-    if (owner && !voter.value) voter.value = me.name
+    if ((owner || member) && !voter.value) voter.value = me.name
     const response = await fetch('/api/my-rooms')
     if (!response.ok) return
     const { rooms } = await response.json()
     for (const room of rooms) {
       if (owner && String(room.id) === token) continue
       const link = channelLink(room.name, '/my-rooms/' + room.id, false)
+      if (room.closed) link.append(element('small', 'Closed'))
+    }
+    const joined = await fetch('/api/joined-rooms')
+    if (!joined.ok) return
+    for (const room of (await joined.json()).rooms) {
+      if (member && String(room.id) === token) continue
+      const link = channelLink(room.name, '/joined-rooms/' + room.id, false)
       if (room.closed) link.append(element('small', 'Closed'))
     }
   } catch { /* A shared channel remains usable without account access. */ }
@@ -180,7 +191,7 @@ function showRoster(list, messages) {
     }
   }
   const statuses = list.map(agent => agent.waiting ? 'waiting now' : seen(agent.last_seen))
-  const snapshot = JSON.stringify([list.map(agent => [agent.agent, agent.person, agent.permission]), statuses, byId('write').hidden])
+  const snapshot = JSON.stringify([list.map(agent => [agent.agent, agent.person, agent.permission]), statuses, byId('write').hidden, myAgents])
   if (previousRoster === snapshot) return
   previousRoster = snapshot
   agents = list
@@ -201,6 +212,12 @@ function showRoster(list, messages) {
       const remove = action('Remove ' + agentLabel(agent) + ' from the room', 'remove', () => openAccess(token, agent))
       remove.classList.add('remove-agent')
       line.append(remove)
+    }
+    const mine = myAgents.find(own => own.agent === agent.agent && own.person === agent.person)
+    if (mine) {
+      const disconnect = action('Disconnect ' + agentLabel(agent), 'remove', () => askToDisconnect(mine))
+      disconnect.classList.add('remove-agent')
+      line.append(disconnect)
     }
     return line
   }))
@@ -545,9 +562,13 @@ function initChat() {
     workspace.classList.toggle(drawer ? 'details-open' : 'details-closed')
   }
   byId('close-details').onclick = byId('details').onclick
-  byId('connect-button').onclick = () => byId(demo ? 'join' : 'setup-dialog').showModal()
+  byId('connect-button').onclick = () => {
+    if (!demo) addAccountCode()
+    byId(demo ? 'join' : 'setup-dialog').showModal()
+  }
   byId('setup-action').onclick = () => {
     byId('connect').open = true
+    if (!demo) addAccountCode()
     byId('setup-dialog').showModal()
   }
   document.addEventListener('keydown', event => {
