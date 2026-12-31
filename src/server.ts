@@ -31,6 +31,15 @@ app.use((_req, res, next) => {
   res.set('Content-Security-Policy', "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
   res.set('X-Content-Type-Options', 'nosniff')
   res.set('Strict-Transport-Security', 'max-age=31536000')
+  // Another site cannot keep a handle on a Parley window or load a Parley file. The pages use none of these device features.
+  res.set('Cross-Origin-Opener-Policy', 'same-origin')
+  res.set('Cross-Origin-Resource-Policy', 'same-origin')
+  res.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()')
+  next()
+})
+// An answer can have room contents, links or keys, so no browser and no proxy keeps a copy.
+app.use(['/api', '/mcp', '/auth'], (_req, res, next) => {
+  res.set('Cache-Control', 'no-store')
   next()
 })
 

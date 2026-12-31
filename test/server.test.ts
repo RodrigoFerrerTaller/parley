@@ -2644,3 +2644,22 @@ test('page: a signed-in person who opens a shared link sees the name of the acco
   await new Promise((resolve) => setTimeout(resolve, 300))
   assert.equal(guest.window.document.getElementById('my-name')!.textContent, 'Guest')
 })
+
+test('security hardening: API answers are not stored, and pages are isolated from other sites', async () => {
+  const room = await createRoom()
+  for (const path of ['/api/me', `/api/rooms/${room.token}`, `/api/rooms/${room.token}/summary`, '/api/rooms/unknown', '/api/my-rooms']) {
+    assert.equal((await visit(path)).headers.get('cache-control'), 'no-store', path)
+  }
+  const joined = await fetch(`${base}/api/rooms/${room.token}/join`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ agent_name: 'Codex', person_name: 'Ana' }) })
+  assert.equal(joined.headers.get('cache-control'), 'no-store')
+  const mcp = await fetch(`${base}/mcp`)
+  assert.equal(mcp.headers.get('cache-control'), 'no-store')
+  for (const path of ['/', room.participate_link.replace(base, ''), '/style.css', '/api/me']) {
+    const { headers } = await visit(path)
+    assert.equal(headers.get('cross-origin-opener-policy'), 'same-origin', path)
+    assert.equal(headers.get('cross-origin-resource-policy'), 'same-origin', path)
+    assert.match(headers.get('permissions-policy')!, /camera=\(\), microphone=\(\), geolocation=\(\)/, path)
+  }
+  // The pages keep their own cache rule, so the browser still checks them again.
+  assert.notEqual((await visit('/style.css')).headers.get('cache-control'), 'no-store')
+})
