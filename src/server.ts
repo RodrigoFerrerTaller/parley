@@ -235,6 +235,16 @@ app.get('/api/joined-rooms/:id', (req, res) => {
   res.json(rooms.readJoined({ personId: rooms.person(cookie(req, 'session'))?.id ?? 0, roomId: String(req.params.id) }, after))
 })
 
+// The participate link in the address is the proof of access. The room then shows in the list of the account.
+app.post('/api/rooms/:token/save', sameSiteOnly, (req, res) => {
+  res.status(201).json(rooms.saveRoom(signedIn(req).id, String(req.params.token)))
+})
+
+app.post('/api/joined-rooms/:id/forget', sameSiteOnly, (req, res) => {
+  rooms.forgetRoom(signedIn(req).id, String(req.params.id))
+  res.status(204).end()
+})
+
 app.post('/api/joined-rooms/:id/agents/:agentId/disconnect', sameSiteOnly, (req, res) => {
   rooms.disconnect(membership(req), z.coerce.number().int().positive().parse(req.params.agentId))
   res.status(204).end()
