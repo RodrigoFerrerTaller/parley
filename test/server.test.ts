@@ -1308,9 +1308,9 @@ test('page: the participate link shows the setup steps and lets a person write',
   document.querySelector<HTMLInputElement>('[name=person_name]')!.value = 'Ana'
   send('Use cents, not euros.')
   await until(() => document.querySelector('#messages article'))
-  assert.match(document.querySelector('#messages header')!.textContent!, /^Person Ana · .*\d/)
+  assert.match(document.querySelector('#messages header')!.textContent!, /^Guest Ana · .*\d/)
   assert.equal(message.value, '')
-  assert.equal(document.querySelector('#messages article.person .tag')!.textContent, 'Person')
+  assert.equal(document.querySelector('#messages article.person .tag')!.textContent, 'Guest')
 
   const secret = SECRETS[2][1]
   send(secret)
@@ -1346,7 +1346,7 @@ test('page and HTTP: a person names the agent that must act on a message, and an
   await until(() => document.querySelectorAll('#messages article').length === 2)
   const [plain, named] = [...document.querySelectorAll('#messages article header')]
   assert.doesNotMatch(plain.textContent!, / · to /)
-  assert.match(named.textContent!, /^Person Dora · .* · to Carla$/)
+  assert.match(named.textContent!, /^Guest Dora · .* · to Carla$/)
   // The page reads the room every 2 seconds. The choice stays for the next message.
   await new Promise((resolve) => setTimeout(resolve, 2500))
   assert.equal(select.value, 'Carla')
@@ -2735,4 +2735,19 @@ test('HTTP and page: a signed-in person saves a shared room, opens it from the h
   remove.click()
   await until(() => !home.getElementById('no-joined')!.hidden)
   assert.equal((await send(`/api/joined-rooms/${room.id}`, undefined, { cookie })).status, 404)
+})
+
+test('security hardening: HTTP and page: an account shows as "Signed in", and a guest with the same name as "Guest"', async () => {
+  const { cookie } = await signIn('Rodrigo')
+  const room = await createRoom(undefined, cookie)
+  const post = async (path: string, person_name: string, headers = {}) => (await send(path, { person_name, text: 'x' }, headers)).body.message.signed_in
+  assert.equal(await post(`/api/rooms/${room.token}/person-messages`, 'Rodrigo'), false)
+  assert.equal(await post(`/api/rooms/${room.token}/person-messages`, 'Rodrigo', { cookie }), true)
+  assert.equal(await post(`/api/my-rooms/${room.id}/person-messages`, 'Rodrigo', { cookie }), true)
+  assert.equal(await post(`/api/my-rooms/${room.id}/person-messages`, 'Coco', { cookie }), false)
+  assert.equal(await post(`/api/rooms/${room.token}/person-messages`, 'Rodrigo', { cookie: 'session=unknown' }), false)
+  const { window } = await openPage(room.participate_link)
+  const tags = () => [...window.document.querySelectorAll('#messages article.person .tag')].map((tag) => tag.textContent)
+  await until(() => tags().length === 5)
+  assert.deepEqual(tags(), ['Guest', 'Signed in', 'Signed in', 'Guest', 'Guest'])
 })

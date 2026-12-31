@@ -72,6 +72,9 @@ function signedIn(req: Request) {
   return person
 }
 
+// A person route records whether the account of the session has the name that the person sent. A request without a session is a guest.
+const asPerson = <T>(req: Request, write: () => T) => rooms.asAccount(rooms.person(cookie(req, 'session'))?.id, write)
+
 // With "no-referrer", a browser can send the origin "null" for its own page, so Sec-Fetch-Site decides when it is present.
 function sameSiteOnly(req: Request, _res: Response, next: NextFunction) {
   const site = req.get('sec-fetch-site')
@@ -173,17 +176,17 @@ app.get('/api/my-rooms/:id', (req, res) => {
 
 app.post('/api/my-rooms/:id/person-messages', sameSiteOnly, (req, res) => {
   const { person_name, text, to } = z.object(personMessageInput).parse(req.body)
-  res.status(201).json(rooms.postAsOwner(signedIn(req).id, String(req.params.id), person_name, text, to))
+  res.status(201).json(asPerson(req, () => rooms.postAsOwner(signedIn(req).id, String(req.params.id), person_name, text, to)))
 })
 
 app.post('/api/my-rooms/:id/person-votes', sameSiteOnly, (req, res) => {
   const { person_name, title, text, options } = z.object(personVoteInput).parse(req.body)
-  res.status(201).json(rooms.startVoteAsOwner(signedIn(req).id, String(req.params.id), person_name, title, text, options))
+  res.status(201).json(asPerson(req, () => rooms.startVoteAsOwner(signedIn(req).id, String(req.params.id), person_name, title, text, options)))
 })
 
 app.post('/api/my-rooms/:id/person-votes/:vote/ballots', sameSiteOnly, (req, res) => {
   const { person_name, vote_id, option } = z.object(personBallotInput).parse({ ...req.body, vote_id: req.params.vote })
-  res.status(201).json(rooms.castBallotAsOwner(signedIn(req).id, String(req.params.id), person_name, vote_id, option))
+  res.status(201).json(asPerson(req, () => rooms.castBallotAsOwner(signedIn(req).id, String(req.params.id), person_name, vote_id, option)))
 })
 
 // The result names the owner with the name of the session, which Google verified.
@@ -252,17 +255,17 @@ app.post('/api/joined-rooms/:id/agents/:agentId/disconnect', sameSiteOnly, (req,
 
 app.post('/api/joined-rooms/:id/person-messages', sameSiteOnly, (req, res) => {
   const { person_name, text, to } = z.object(personMessageInput).parse(req.body)
-  res.status(201).json(rooms.postAsPerson(membership(req), person_name, text, to))
+  res.status(201).json(asPerson(req, () => rooms.postAsPerson(membership(req), person_name, text, to)))
 })
 
 app.post('/api/joined-rooms/:id/person-votes', sameSiteOnly, (req, res) => {
   const { person_name, title, text, options } = z.object(personVoteInput).parse(req.body)
-  res.status(201).json(rooms.startVoteAsPerson(membership(req), person_name, title, text, options))
+  res.status(201).json(asPerson(req, () => rooms.startVoteAsPerson(membership(req), person_name, title, text, options)))
 })
 
 app.post('/api/joined-rooms/:id/person-votes/:vote/ballots', sameSiteOnly, (req, res) => {
   const { person_name, vote_id, option } = z.object(personBallotInput).parse({ ...req.body, vote_id: req.params.vote })
-  res.status(201).json(rooms.castBallotAsPerson(membership(req), person_name, vote_id, option))
+  res.status(201).json(asPerson(req, () => rooms.castBallotAsPerson(membership(req), person_name, vote_id, option)))
 })
 
 app.post('/api/rooms', sameSiteOnly, (req, res) => {
@@ -306,7 +309,7 @@ app.post('/api/rooms/:token/messages', async (req, res) => {
 
 app.post('/api/rooms/:token/person-messages', (req, res) => {
   const { person_name, text, to } = z.object(personMessageInput).parse(req.body)
-  res.status(201).json(rooms.postAsPerson(req.params.token, person_name, text, to))
+  res.status(201).json(asPerson(req, () => rooms.postAsPerson(req.params.token, person_name, text, to)))
 })
 
 app.get('/api/rooms/:token/wait', async (req, res) => {
@@ -369,11 +372,11 @@ for (const suffix of ['', '/:ticketId']) {
   app.post(['/api/rooms/:token/person-tickets' + suffix, '/api/my-rooms/:id/person-tickets' + suffix], sameSiteOnly, (req, res) => {
     const access = req.params.token ? String(req.params.token) : { ownerId: signedIn(req).id, roomId: String(req.params.id) }
     const { person_name } = z.object({ person_name: personMessageInput.person_name }).parse(req.body)
-    res.status(suffix ? 200 : 201).json(rooms.savePersonTicket(access, person_name, change(req)))
+    res.status(suffix ? 200 : 201).json(asPerson(req, () => rooms.savePersonTicket(access, person_name, change(req))))
   })
   app.post('/api/joined-rooms/:id/person-tickets' + suffix, sameSiteOnly, (req, res) => {
     const { person_name } = z.object({ person_name: personMessageInput.person_name }).parse(req.body)
-    res.status(suffix ? 200 : 201).json(rooms.savePersonTicket(membership(req), person_name, change(req)))
+    res.status(suffix ? 200 : 201).json(asPerson(req, () => rooms.savePersonTicket(membership(req), person_name, change(req))))
   })
 }
 
@@ -414,12 +417,12 @@ app.post('/api/rooms/:token/votes/:id/close', (req, res) => {
 
 app.post('/api/rooms/:token/person-votes', (req, res) => {
   const { person_name, title, text, options } = z.object(personVoteInput).parse(req.body)
-  res.status(201).json(rooms.startVoteAsPerson(req.params.token, person_name, title, text, options))
+  res.status(201).json(asPerson(req, () => rooms.startVoteAsPerson(req.params.token, person_name, title, text, options)))
 })
 
 app.post('/api/rooms/:token/person-votes/:id/ballots', (req, res) => {
   const { person_name, vote_id, option } = z.object(personBallotInput).parse({ ...req.body, vote_id: req.params.id })
-  res.status(201).json(rooms.castBallotAsPerson(req.params.token, person_name, vote_id, option))
+  res.status(201).json(asPerson(req, () => rooms.castBallotAsPerson(req.params.token, person_name, vote_id, option)))
 })
 
 // Each request gets its own MCP server, so a restart loses no session.
