@@ -14,6 +14,7 @@ const ROOMS_PER_DAY = 10
 const DAY_MS = 24 * 60 * 60_000
 export const SESSION_MS = 30 * DAY_MS
 const ACCOUNT_CODE_MS = 15 * 60_000
+const ACCOUNT_CODES_PER_PERSON = 5
 
 const NOT_YOURS = 'You have no room with this ID.'
 const GONE =
@@ -307,6 +308,10 @@ export class Rooms {
     const now = Date.now()
     this.#db.prepare('DELETE FROM account_codes WHERE expires <= ?').run(now)
     this.#db.prepare('INSERT INTO account_codes (code_hash, person_id, expires) VALUES (?, ?, ?)').run(hash(code), personId, now + ACCOUNT_CODE_MS)
+    // Each code is a way into the account, so only the newest ones of a person work, and the table cannot grow without a limit.
+    this.#db
+      .prepare('DELETE FROM account_codes WHERE person_id = ?1 AND rowid NOT IN (SELECT rowid FROM account_codes WHERE person_id = ?1 ORDER BY rowid DESC LIMIT ?2)')
+      .run(personId, ACCOUNT_CODES_PER_PERSON)
     return { account_code: code, expires: new Date(now + ACCOUNT_CODE_MS).toISOString() }
   }
 

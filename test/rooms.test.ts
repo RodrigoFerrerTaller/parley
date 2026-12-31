@@ -1229,3 +1229,14 @@ test('a database from before the accounts of agents opens and keeps its rooms', 
   assert.equal(reopened.joinedBy(person).length, 1)
   reopened.close()
 })
+
+test('security hardening: a person has at most 5 account codes that work, and a new one ends the oldest', () => {
+  const { rooms, token, ana, beto } = roomWithTwoAgents()
+  const [person, other] = [signIn(rooms, 'Beto'), signIn(rooms, 'Eva')]
+  const foreign = rooms.accountCode(other).account_code
+  const codes = Array.from({ length: 6 }, () => rooms.accountCode(person).account_code)
+  assert.throws(() => rooms.linkAccount(token, beto, codes[0]), { status: 400, message: /not valid/ })
+  rooms.linkAccount(token, beto, codes[1])
+  // The codes of another person stay.
+  rooms.linkAccount(token, ana, foreign)
+})
