@@ -1250,3 +1250,18 @@ test('security hardening: people who fill their 50 places do not keep a new agen
   const key = rooms.join(token, 'Codex', 'Ana').agent_key
   rooms.post(token, key, 'An agent still joins and writes.')
 })
+
+test('security hardening: an entry of a person says whether an account with that name wrote it', () => {
+  const { rooms, token, ana } = roomWithTwoAgents()
+  const beto = signIn(rooms, 'Beto')
+  assert.equal(rooms.postAsPerson(token, 'Beto', 'A guest chose this name.').message.signed_in, false)
+  assert.equal(rooms.asAccount(beto, () => rooms.postAsPerson(token, 'Beto', 'The account wrote this.')).message.signed_in, true)
+  // An account that writes with another name is a guest for that name.
+  assert.equal(rooms.asAccount(beto, () => rooms.postAsPerson(token, 'Ana', 'x')).message.signed_in, false)
+  // The account does not stay for the next write, also after a write that fails.
+  assert.throws(() => rooms.asAccount(beto, () => rooms.postAsPerson('unknown', 'Beto', 'x')), { status: 404 })
+  assert.equal(rooms.postAsPerson(token, 'Beto', 'A guest again.').message.signed_in, false)
+  assert.equal(rooms.asAccount(beto, () => rooms.startVoteAsPerson(token, 'Beto', 'Unit', 'x', ['cents', 'euros'])).vote.signed_in, true)
+  assert.ok(!('signed_in' in rooms.post(token, ana, 'An agent has a key, so it has no such field.').message))
+  assert.deepEqual(rooms.read(token).messages.map((message) => message.signed_in), [false, true, false, false, undefined])
+})

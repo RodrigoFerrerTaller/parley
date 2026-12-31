@@ -179,7 +179,10 @@ function show(section, entries, kind = 'agreement') {
     const header = document.createElement('header')
     article.className = entry.title ? kind : entry.written_by
     if (entry.written_by === 'person') {
-      header.append(marked('span', 'tag', 'Person'), ' ', element('b', entry.person), marked('time', '', ' · ' + time))
+      // An older entry has no "signed_in", so it keeps the earlier label.
+      const tag = marked('span', 'tag', entry.signed_in ? 'Signed in' : entry.signed_in === false ? 'Guest' : 'Person')
+      if (entry.signed_in !== undefined) tag.title = entry.signed_in ? 'A Parley account with this name wrote this.' : 'Anyone with the link can choose this name.'
+      header.append(tag, ' ', element('b', entry.person), marked('time', '', ' · ' + time))
       if (!entry.title) article.append(face(entry.person))
     } else {
       header.append(element('b', entry.agent), marked('span', 'by', ' · ' + entry.person), marked('time', '', ' · ' + time))
