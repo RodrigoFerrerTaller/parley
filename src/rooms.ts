@@ -15,6 +15,7 @@ const DAY_MS = 24 * 60 * 60_000
 export const SESSION_MS = 30 * DAY_MS
 const ACCOUNT_CODE_MS = 15 * 60_000
 const ACCOUNT_CODES_PER_PERSON = 5
+const SAVED_ROOMS_PER_PERSON = 100
 
 const NOT_YOURS = 'You have no room with this ID.'
 const GONE =
@@ -245,6 +246,12 @@ export class Rooms {
         COMMIT;
       `)
     }
+    // A person saves the room of another person to the account. The save gives the access of the participate link.
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS saved_rooms (
+      person_id INTEGER NOT NULL REFERENCES people(id),
+      room_id INTEGER NOT NULL REFERENCES rooms(id),
+      PRIMARY KEY (person_id, room_id)
+    )`)
     if (!this.#db.prepare(`SELECT 1 FROM pragma_table_info('entries') WHERE name = 'signed_in'`).get()) {
       this.#db.exec('ALTER TABLE entries ADD COLUMN signed_in INTEGER')
     }
@@ -371,17 +378,39 @@ export class Rooms {
   joinedBy(personId: number) {
     const rows = this.#db
       .prepare(
-        `SELECT id, name, closed, (SELECT max(time) FROM entries WHERE room_id = rooms.id) AS last_activity FROM rooms
-         WHERE owner_id IS NOT ?1 AND id IN (SELECT room_id FROM agents WHERE account_id = ?1 AND removed IS NULL) ORDER BY id DESC`,
+        `SELECT id, name, closed, (SELECT max(time) FROM entries WHERE room_id = rooms.id) AS last_activity
+           , EXISTS (SELECT 1 FROM saved_rooms WHERE person_id = ?1 AND room_id = rooms.id) AS saved FROM rooms
+         WHERE owner_id IS NOT ?1 AND (id IN (SELECT room_id FROM agents WHERE account_id = ?1 AND removed IS NULL)
+           OR id IN (SELECT room_id FROM saved_rooms WHERE person_id = ?1)) ORDER BY id DESC`,
       )
-      .all(personId) as { id: number; name: string; closed: number; last_activity: number | null }[]
+      .all(personId) as { id: number; name: string; closed: number; last_activity: number | null; saved: number }[]
     return rows.map((row) => ({
       id: row.id,
       name: row.name,
       closed: row.closed === 1,
       last_activity: row.last_activity === null ? null : new Date(row.last_activity).toISOString(),
       my_agents: this.#agentsOf(personId, row.id),
+      saved: row.saved === 1,
     }))
+  }
+
+  // The participate link is the proof: the person already has its access. The owner has the room in the own list.
+  saveRoom(personId: number, token: string) {
+    const room = this.#room(token)
+    if (room.role !== 'participate') throw new RoomError(403, 'Save a room with its participate link. A read link does not give the access of a member.')
+    const { owner_id } = this.#db.prepare('SELECT owner_id FROM rooms WHERE id = ?').get(room.id) as { owner_id: number | null }
+    if (owner_id === personId) return { id: room.id }
+    const known = this.#db.prepare('SELECT 1 FROM saved_rooms WHERE person_id = ? AND room_id = ?').get(personId, room.id)
+    const { saved } = this.#db.prepare('SELECT count(*) AS saved FROM saved_rooms WHERE person_id = ?').get(personId) as { saved: number }
+    if (!known && saved >= SAVED_ROOMS_PER_PERSON) {
+      throw new RoomError(429, `The limit is ${SAVED_ROOMS_PER_PERSON} saved rooms for each person. Remove a room from My rooms, then save this one.`)
+    }
+    this.#db.prepare('INSERT OR IGNORE INTO saved_rooms (person_id, room_id) VALUES (?, ?)').run(personId, room.id)
+    return { id: room.id }
+  }
+
+  forgetRoom(personId: number, roomId: string) {
+    this.#db.prepare('DELETE FROM saved_rooms WHERE person_id = ? AND room_id = ?').run(personId, roomId)
   }
 
   #agentsOf(personId: number, roomId: number) {
@@ -456,6 +485,7 @@ export class Rooms {
   // An account got its access through the old link, so new links end it too.
   #unlinkAccounts(roomId: number) {
     this.#db.prepare('UPDATE agents SET account_id = NULL WHERE room_id = ?').run(roomId)
+    this.#db.prepare('DELETE FROM saved_rooms WHERE room_id = ?').run(roomId)
   }
 
   #cancelRoomWaits(roomId: number) {
@@ -1149,7 +1179,8 @@ export class Rooms {
     const room = this.#db
       .prepare(
         `SELECT id, name, external_link, closed, allow_joins, allow_people, 'participate' AS role FROM rooms
-         WHERE id = ?1 AND EXISTS (SELECT 1 FROM agents WHERE room_id = rooms.id AND account_id = ?2 AND agent <> '' AND removed IS NULL)`,
+         WHERE id = ?1 AND (EXISTS (SELECT 1 FROM agents WHERE room_id = rooms.id AND account_id = ?2 AND agent <> '' AND removed IS NULL)
+           OR EXISTS (SELECT 1 FROM saved_rooms WHERE room_id = rooms.id AND person_id = ?2))`,
       )
       .get(roomId, personId) as unknown as Room | undefined
     if (!room) throw new RoomError(404, NOT_YOURS)
@@ -1186,7 +1217,7 @@ export class Rooms {
     const ids = JSON.stringify((this.#db.prepare(`SELECT id FROM rooms WHERE ${where}`).all(...params) as { id: number }[]).map((room) => room.id))
     this.#db.exec('BEGIN')
     try {
-      for (const table of ['entries', 'agents']) {
+      for (const table of ['entries', 'agents', 'saved_rooms']) {
         this.#db.prepare(`DELETE FROM ${table} WHERE room_id IN (SELECT value FROM json_each(?))`).run(ids)
       }
       const { changes } = this.#db.prepare('DELETE FROM rooms WHERE id IN (SELECT value FROM json_each(?))').run(ids)

@@ -2705,6 +2705,38 @@ test('security hardening: one address has a limit of requests per minute; the pa
   assert.match(errors, /REQUESTS_PER_MINUTE must be a number greater than 0/)
 })
 
+test('HTTP and page: a signed-in person saves a shared room, opens it from the home page and removes it', async () => {
+  const room = await createRoom()
+  const { cookie } = await signIn('Guest of the room')
+  assert.equal((await send(`/api/rooms/${room.token}/save`, {})).status, 401)
+  assert.equal((await send(`/api/rooms/${room.token}/save`, {}, { cookie, 'sec-fetch-site': 'cross-site' })).status, 403)
+  assert.equal((await send(`/api/rooms/${room.readToken}/save`, {}, { cookie })).status, 403)
+
+  // The room page offers the save only to a signed-in person on a participate link.
+  const guest = await openPage(room.participate_link)
+  await until(() => guest.window.document.getElementById('name')!.textContent === 'Orders API')
+  assert.ok(guest.window.document.getElementById('save-room')!.hidden)
+  const reader = await openPage(room.read_link, cookie)
+  await until(() => reader.window.document.getElementById('name')!.textContent === 'Orders API')
+  await until(() => reader.window.document.getElementById('my-name')!.textContent === 'Guest of the room')
+  assert.ok(reader.window.document.getElementById('save-room')!.hidden)
+  const page = await openPage(room.participate_link, cookie)
+  const save = page.window.document.getElementById('save-room')!
+  await until(() => !save.hidden)
+  save.querySelector('button')!.click()
+  await until(() => save.querySelector('[role=status]')!.textContent === 'Saved. This room is now in My rooms.')
+
+  const home = (await openPage(`${base}/`, cookie)).window.document
+  await until(() => home.querySelector('#joined li'))
+  assert.equal(home.querySelector('#joined a')!.getAttribute('href'), `/joined-rooms/${room.id}`)
+  assert.equal((await send(`/api/joined-rooms/${room.id}`, undefined, { cookie })).body.room, 'Orders API')
+  const remove = home.querySelector<HTMLButtonElement>('#joined button')!
+  assert.equal(remove.textContent, 'Remove from my rooms')
+  remove.click()
+  await until(() => !home.getElementById('no-joined')!.hidden)
+  assert.equal((await send(`/api/joined-rooms/${room.id}`, undefined, { cookie })).status, 404)
+})
+
 test('security hardening: HTTP and page: an account shows as "Signed in", and a guest with the same name as "Guest"', async () => {
   const { cookie } = await signIn('Rodrigo')
   const room = await createRoom(undefined, cookie)

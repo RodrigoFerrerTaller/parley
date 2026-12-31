@@ -168,6 +168,17 @@ async function addAccountCode() {
   } catch { /* The prompt works without a code. */ }
 }
 
+// The example on the home page has no such control.
+byId('save-room')?.querySelector('button').addEventListener('click', async () => {
+  const status = byId('save-room').querySelector('[role=status]')
+  try {
+    const response = await fetch(`/api/rooms/${token}/save`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+    status.textContent = response.ok ? 'Saved. This room is now in My rooms.' : (await response.json()).error
+  } catch {
+    status.textContent = 'The service did not answer. Try again.'
+  }
+})
+
 const when = (entry) => new Date(entry.time).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })
 
 // Returns the new articles. "kind" is the class of an entry with a title: agreement, decision or question.
@@ -480,6 +491,8 @@ function renderRoom(room) {
   byId('start-vote').hidden = demo || !canEdit(room)
   byId('reading').hidden = canEdit(room) || room.closed
   byId('reading').textContent = room.link === 'participate' ? 'The owner has paused posting from shared links.' : 'Read-only channel'
+  // A signed-in person keeps a room of another person in the account. The owner and a member already have it.
+  if (!demo) byId('save-room').hidden = !signedInName || owner || member || room.link !== 'participate'
   byId('connect-button').hidden = member || room.link !== 'participate' || room.closed || (!owner && room.allow_joins === false)
   byId('get-started').hidden = demo || room.agents.length > 0 || room.allow_joins === false || byId('write').hidden
   byId('closed').hidden = !room.closed

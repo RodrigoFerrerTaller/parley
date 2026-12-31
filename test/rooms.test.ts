@@ -1251,6 +1251,47 @@ test('security hardening: people who fill their 50 places do not keep a new agen
   rooms.post(token, key, 'An agent still joins and writes.')
 })
 
+test('a person saves a room of another person with its participate link, and new links end the access', () => {
+  const { rooms, token, readToken, ana } = roomWithTwoAgents()
+  const [owner, person, other] = [signIn(rooms, 'Ana'), signIn(rooms, 'Beto'), signIn(rooms, 'Eva')]
+  assert.throws(() => rooms.saveRoom(person, readToken), { status: 403, message: /participate link/ })
+  assert.throws(() => rooms.saveRoom(person, 'unknown'), { status: 404 })
+  const { id } = rooms.saveRoom(person, token)
+  rooms.saveRoom(person, token)
+  const access = { personId: person, roomId: String(id) }
+  assert.deepEqual(rooms.joinedBy(person).map((room) => [room.name, room.saved, room.my_agents.length]), [['Orders API', true, 0]])
+  // The save of one person gives nothing to another person, and the owner keeps the room in the own list only.
+  assert.deepEqual(rooms.joinedBy(other), [])
+  assert.throws(() => rooms.readJoined({ personId: other, roomId: String(id) }), { status: 404 })
+  rooms.saveRoom(owner, token)
+  assert.deepEqual(rooms.joinedBy(owner), [])
+  rooms.post(token, ana, 'hello')
+  assert.equal(rooms.readJoined(access).messages.at(-1)!.text, 'hello')
+  rooms.postAsPerson(access, 'Beto', 'A member writes as with the link.')
+  rooms.forgetRoom(person, String(id))
+  assert.deepEqual(rooms.joinedBy(person), [])
+  assert.throws(() => rooms.readJoined(access), { status: 404 })
+  rooms.saveRoom(person, token)
+  rooms.replaceLinks(owner, String(id))
+  assert.deepEqual(rooms.joinedBy(person), [])
+  assert.throws(() => rooms.readJoined(access), { status: 404 })
+})
+
+test('a room that an agent links and the person saves shows once; a person saves at most 100 rooms; a deleted room leaves no save', () => {
+  const { rooms, token, person, access, agentId, owner } = linkedRoom()
+  rooms.saveRoom(person, token)
+  assert.deepEqual(rooms.joinedBy(person).map((room) => [room.saved, room.my_agents.length]), [[true, 1]])
+  // The save keeps the room in the list after the last agent of the person disconnects.
+  rooms.disconnect(access, agentId)
+  assert.deepEqual(rooms.joinedBy(person).map((room) => [room.saved, room.my_agents.length]), [[true, 0]])
+  rooms.delete(owner, access.roomId)
+  assert.deepEqual(rooms.joinedBy(person), [])
+  for (let i = 0; i < 100; i++) rooms.saveRoom(person, rooms.create(signIn(rooms, `Owner ${i}`), `Room ${i}`).participateToken)
+  const extra = rooms.create(signIn(rooms, 'Owner 100'), 'Room 100').participateToken
+  assert.throws(() => rooms.saveRoom(person, extra), { status: 429, message: /limit is 100 saved rooms/ })
+  assert.equal(rooms.joinedBy(person).length, 100)
+})
+
 test('security hardening: an entry of a person says whether an account with that name wrote it', () => {
   const { rooms, token, ana } = roomWithTwoAgents()
   const beto = signIn(rooms, 'Beto')

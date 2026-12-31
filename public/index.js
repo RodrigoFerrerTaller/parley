@@ -194,6 +194,19 @@ async function showJoined() {
         button.onclick = () => ask(disconnectQuestion(agent, room.name), 'Disconnect', () => disconnect(room, agent))
         actions.append(button)
       }
+      if (room.saved) {
+        const button = marked('button', 'secondary', 'Remove from my rooms')
+        button.type = 'button'
+        button.onclick = async () => {
+          try {
+            await request(`/api/joined-rooms/${room.id}/forget`, {})
+          } catch (error) {
+            byId('rooms-error').textContent = error.message
+          }
+          showJoined()
+        }
+        actions.append(button)
+      }
       item.append(text, actions)
       return item
     }))
