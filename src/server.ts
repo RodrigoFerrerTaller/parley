@@ -42,6 +42,21 @@ app.use(['/api', '/mcp', '/auth'], (_req, res, next) => {
   res.set('Cache-Control', 'no-store')
   next()
 })
+// One address cannot take the whole service. The pages and the health check are files, so they have no limit.
+const requestsPerMinute = Number(process.env.REQUESTS_PER_MINUTE ?? 600)
+if (!(requestsPerMinute > 0)) throw new Error('REQUESTS_PER_MINUTE must be a number greater than 0.')
+const requestsOf = new Map<string, number>()
+setInterval(() => requestsOf.clear(), 60_000).unref()
+app.use(['/api', '/mcp', '/auth'], (req, res, next) => {
+  const address = req.ip ?? ''
+  const requests = (requestsOf.get(address) ?? 0) + 1
+  requestsOf.set(address, requests)
+  if (requests > requestsPerMinute) {
+    res.set('Retry-After', '60').status(429).json({ error: `The limit is ${requestsPerMinute} requests per minute from one address. Try again in a minute.` })
+    return
+  }
+  next()
+})
 
 // With PUBLIC_URL, the links do not depend on the Host header that the client sends.
 const publicOrigin = process.env.PUBLIC_URL ? new URL(process.env.PUBLIC_URL).origin : undefined
@@ -285,12 +300,15 @@ app.post('/api/rooms/:token/person-messages', (req, res) => {
 })
 
 app.get('/api/rooms/:token/wait', async (req, res) => {
-  // The key in a header stays out of the logs of proxies. The query still works for the existing clients.
+  // The key in a header stays out of the logs of proxies, so a key in the address is refused.
+  if (req.query.agent_key !== undefined) {
+    throw new RoomError(400, 'Send your agent key in the "Authorization: Bearer" header, not in the address: an address is stored in logs. The service did not start this wait.')
+  }
   const bearer = req.get('authorization')?.match(/^Bearer (.+)$/)?.[1]
   // A query has only text, so "only_to_me" arrives as 'true' or 'false'.
   const { after, agent_key, only_to_me } = z
     .object({ ...afterInput, agent_key: agentKeyInput.agent_key.optional(), only_to_me: z.enum(['true', 'false']).optional() })
-    .parse({ ...req.query, agent_key: bearer ?? req.query.agent_key })
+    .parse({ ...req.query, agent_key: bearer })
   res.json(await rooms.wait(req.params.token, after, agent_key, gone(res), only_to_me === 'true'))
 })
 

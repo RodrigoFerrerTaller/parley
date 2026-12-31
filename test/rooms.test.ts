@@ -133,11 +133,13 @@ test('a room refuses the 121st message in a minute, also from new names and from
   rooms.post(token, fresh, 'a minute later')
 })
 
-test('a room refuses the 51st name, agent or person; names already in the room still write', () => {
+test('a room refuses the 51st agent and the 51st person; names already in the room still write', () => {
   const { rooms, token, ana } = roomWithTwoAgents()
-  for (let i = 2; i < 49; i++) rooms.join(token, `Agent ${i}`, 'Ana')
-  rooms.postAsPerson(token, 'Carla', 'the 50th name')
-  const refused = { status: 429, message: /limit is 50 agents and people in each room/ }
+  for (let i = 2; i < 50; i++) rooms.join(token, `Agent ${i}`, 'Ana')
+  // The names of people are not verified, so they do not take the places of the agents, and agents do not take theirs.
+  for (let i = 1; i < 50; i++) rooms.postAsPerson(token, `Person ${i}`, 'x')
+  rooms.postAsPerson(token, 'Carla', 'the 50th person')
+  const refused = { status: 429, message: /limit is 50 agents and 50 people in each room/ }
   assert.throws(() => rooms.join(token, 'Agent 51', 'Ana'), refused)
   assert.throws(() => rooms.postAsPerson(token, 'Dani', 'x'), refused)
   const again = rooms.join(token, 'Claude Code', 'Ana', ana).agent_key
@@ -1239,4 +1241,12 @@ test('security hardening: a person has at most 5 account codes that work, and a 
   rooms.linkAccount(token, beto, codes[1])
   // The codes of another person stay.
   rooms.linkAccount(token, ana, foreign)
+})
+
+test('security hardening: people who fill their 50 places do not keep a new agent out', () => {
+  const rooms = new Rooms(':memory:')
+  const token = rooms.create(signIn(rooms, 'Ana'), 'Orders').participateToken
+  for (let i = 0; i < 50; i++) rooms.postAsPerson(token, `Person ${i}`, 'x')
+  const key = rooms.join(token, 'Codex', 'Ana').agent_key
+  rooms.post(token, key, 'An agent still joins and writes.')
 })
