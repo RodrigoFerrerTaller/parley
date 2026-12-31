@@ -64,6 +64,8 @@ interface Row {
   proposer_person: string | null
   // The names that a message is for, as a JSON list. Other entries keep NULL.
   addressed_to: string | null
+  // 1 when an account with the name of the person wrote the entry, 0 when a guest chose the name. An entry of an agent and an older entry keep NULL.
+  signed_in: 0 | 1 | null
   // The vote of a ballot, or of the decision or the question that closed the vote. Other entries keep NULL.
   vote_id: number | null
   // The options of a vote, as a JSON list. Other entries keep NULL.
@@ -85,6 +87,7 @@ const toMessage = (row: Row) => ({
   time: new Date(row.time).toISOString(),
   text: row.text,
   ...(row.addressed_to === null ? {} : { to: JSON.parse(row.addressed_to) as string[] }),
+  ...((row.signed_in === null ? {} : { signed_in: row.signed_in === 1 }) as { signed_in?: boolean }),
 })
 const toTitled = (row: Row) => ({ ...toMessage(row), title: row.title! })
 // An agreement that came from a proposal also names the proposal and its agent. One that an agent recorded keeps the earlier fields.
@@ -242,6 +245,9 @@ export class Rooms {
         COMMIT;
       `)
     }
+    if (!this.#db.prepare(`SELECT 1 FROM pragma_table_info('entries') WHERE name = 'signed_in'`).get()) {
+      this.#db.exec('ALTER TABLE entries ADD COLUMN signed_in INTEGER')
+    }
     // The account of the person of an agent, after the person linked it. Other agents keep NULL.
     if (!this.#db.prepare(`SELECT 1 FROM pragma_table_info('agents') WHERE name = 'account_id'`).get()) {
       this.#db.exec(`
@@ -300,6 +306,19 @@ export class Rooms {
     return this.#db
       .prepare('SELECT people.id, people.name FROM sessions JOIN people ON people.id = person_id WHERE token_hash = ? AND expires > ?')
       .get(hash(session), Date.now()) as { id: number; name: string } | undefined
+  }
+
+  // The name of a person on a room page is free text. While "write" runs, an entry of a person records
+  // whether the account of this request has that name. "write" must not wait: the account ends with it.
+  #accountName: string | undefined
+  asAccount<T>(personId: number | undefined, write: () => T) {
+    const account = personId === undefined ? undefined : (this.#db.prepare('SELECT name FROM people WHERE id = ?').get(personId) as { name: string } | undefined)
+    this.#accountName = account?.name
+    try {
+      return write()
+    } finally {
+      this.#accountName = undefined
+    }
   }
 
   // The person gives this code to an own agent. It works once.
@@ -1235,11 +1254,13 @@ export class Rooms {
     if (limited && roomOldest > now - 60_000) {
       throw refuse(`${WRITES_PER_MINUTE_PER_ROOM} messages per minute in each room, from all its agents and people together`, roomOldest)
     }
+    const writer = this.#db.prepare('SELECT agent, person FROM agents WHERE id = ?').get(agentId) as { agent: string; person: string }
+    const signedIn = writer.agent ? null : this.#accountName !== undefined && sameName(writer.person, this.#accountName) ? 1 : 0
     const { lastInsertRowid } = this.#db
-      .prepare('INSERT INTO entries (room_id, agent_id, kind, title, text, time, question_id, proposal_id, addressed_to, ticket_id, ticket_status, priority, assignee_id, vote_id, options) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .prepare('INSERT INTO entries (room_id, agent_id, kind, title, text, time, question_id, proposal_id, addressed_to, ticket_id, ticket_status, priority, assignee_id, vote_id, options, signed_in) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(
         roomId, agentId, kind, title, text, now, fields.question_id ?? null, fields.proposal_id ?? null, fields.addressed_to ?? null,
-        fields.ticket_id ?? null, fields.ticket_status ?? null, fields.priority ?? null, fields.assignee_id ?? null, fields.vote_id ?? null, fields.options ?? null,
+        fields.ticket_id ?? null, fields.ticket_status ?? null, fields.priority ?? null, fields.assignee_id ?? null, fields.vote_id ?? null, fields.options ?? null, signedIn,
       )
     this.#seen(agentId, now)
     const row = this.#rows('entries.id = ?', [lastInsertRowid])[0]
