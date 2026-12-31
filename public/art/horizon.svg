@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 480" preserveAspectRatio="none">
+ <defs>
+  <linearGradient id="ice" x2="0" y2="1">
+   <stop stop-color="#b3aced"/><stop offset="1" stop-color="#e1deff"/>
+  </linearGradient>
+  <linearGradient id="lilac" x2="0" y2="1">
+   <stop stop-color="#918bdb"/><stop offset="1" stop-color="#b8b4fa"/>
+  </linearGradient>
+  <linearGradient id="lake" x2=".03" y2="1">
+   <stop stop-color="#fff0df"/><stop offset=".25" stop-color="#dddfff"/><stop offset="1" stop-color="#a19de8"/>
+  </linearGradient>
+  <linearGradient id="hills" x2=".1" y2="1">
+   <stop stop-color="#817acb"/><stop offset="1" stop-color="#5751b2"/>
+  </linearGradient>
+  <linearGradient id="bank" x2="0" y2="1">
+   <stop stop-color="#6157ba"/><stop offset="1" stop-color="#393889"/>
+  </linearGradient>
+  <path id="fir" d="M0 0l-9 26 5-2-12 25 8-3-15 28 11-4-18 32 27-6v14h6V96l26 6-17-32 11 4L9 46l7 3-12-25 5 2z"/>
+  <g id="grove">
+   <use href="#fir" transform="translate(0 34) scale(.67)"/>
+   <use href="#fir" x="32"/>
+   <use href="#fir" transform="translate(61 56) scale(.48)"/>
+   <use href="#fir" transform="translate(83 22) scale(.78)"/>
+   <use href="#fir" transform="translate(110 43) scale(.59)"/>
+  </g>
+  <g id="tuft" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round">
+   <path d="m0 0-8-10M4-1l1-15M8 1l9-8"/>
+  </g>
+  <g id="blossom">
+   <path d="M0 3v19M-7 11l7 6 6-7" stroke="#9d95eb" stroke-width="2.6" fill="none"/>
+   <path d="M-6 0h4v-4h4v4h4v5H2v3h-4V5h-4z"/>
+  </g>
+  <g id="flowers">
+   <use href="#blossom" x="0" y="8" fill="#f5aed3"/>
+   <use href="#blossom" x="15" y="-3" fill="#ffe2ab"/>
+   <use href="#blossom" x="32" y="11" fill="#f7c4db"/>
+  </g>
+ </defs>
+ <!-- Distant slopes and snowcaps -->
+ <path fill="#d4d0fb" d="M0 21l67 62 38 9 48 50 146 27 47 31 123-55 41 16 35-10 77 37 63-11 106 48 121-32 43 2 93-57 68 12 80-52 73 14 29 15 33-10 64-19 75-57 48 4 82-32v340H0z"/>
+ <path fill="#f9f6ff" opacity=".8" d="m418 168 51-23 41 16 35-10 51 26-52-16-24 13-51-20-2 16-15-7zm575 4 55-34 68 12 80-52 73 14 29 15-94-15-17 19-11-7-58 41-72-21-1 18-19-3z"/>
+ <path fill="url(#ice)" d="M0 90l107 36 37 34 70 28 64 44 107-46 77 24 86-2 62-12 64 19 35 27 89 17 111-33 52-12 64-33 62-8 90-36 102 42 78-47 46 1 15-12 31 2 151-70v260H0z"/>
+ <path fill="#bbb4ef" d="m913 225 112-44 62-8 90-36-45 46-13-3-12 22-89 14-54 23zm-714-43 79 50 107-46-41 59-56 2Z"/>
+ <path fill="url(#lilac)" d="M0 131q72 22 178 91c68 11 118 61 193 45l74-21 74 1 41-13 66 13 46 23 143 12q145-6 223-50l59-17 79-6 36-25 68 4 80 28 91-22 149-98v240H0z"/>
+ <path fill="#f3efff" opacity=".5" d="M100 239h281l-134 7zm780 45 317-28 191-8-236 25z"/>
+ <!-- Lake light and reflections -->
+ <path fill="url(#lake)" d="M0 291h1600v189H0z"/>
+ <path fill="#fff5e7" d="m466 300 378-3 60 5-248 1zm113 12 187-4 135 4-96 3zm82 12 94-4 66 3-17 3zm136 11 154-2 97 4H848zm-102 13 129-5 40 4-87 2zm-58 17 67-3 99 4zm90 12 228-4 86 4-90 2z"/>
+ <path fill="#e9e8ff" d="m532 405 268-5 100 4-165 2zm341-13 106-3 97 4H935zm-116 30 219-4 123 6zm-2 15 141 2-205 3zm-102 17 73-2 192 7z"/>
+ <path fill="#9994dc" d="M0 218q100-36 242 4t199 46q127 28 227 40l-268 8H0zm1600-40-130 33-97-6-128 36-126-4-99 33-118 22 330 6h368z"/>
+ <path fill="#817bcc" d="M0 198q101-15 225 54t207 55q78 11 135 38l-245 5H0zm1600-54q-92 4-227 89l-89 12-111 50-158 26 254 6 331-17z"/>
+ <g fill="#7e79c7">
+  <use href="#grove" transform="translate(25 133) scale(.88)"/>
+  <use href="#grove" transform="translate(186 213) scale(.53)"/>
+  <use href="#grove" transform="translate(484 300) scale(.3)"/>
+  <use href="#grove" transform="translate(1132 259) scale(.43)"/>
+  <use href="#grove" transform="translate(1365 166) scale(.63)"/>
+  <use href="#grove" transform="translate(1510 90) scale(.98)"/>
+ </g>
+ <path fill="url(#hills)" d="M0 209q118 9 230 77t193 59q181 22 297 76l-282 20L0 415zm1600-12q-157 29-283 89t-177 55q-128 14-225 52l332 2 353-51Z"/>
+ <g fill="#6961b9">
+  <use href="#grove" transform="translate(40 118) scale(1.38)"/>
+  <use href="#grove" transform="translate(174 233) scale(.77)"/>
+  <use href="#grove" transform="translate(400 294) scale(.6)"/>
+  <use href="#grove" transform="translate(489 328) scale(.46)"/>
+  <use href="#grove" transform="translate(1120 300) scale(.56)"/>
+  <use href="#grove" transform="translate(1329 238) scale(.78)"/>
+  <use href="#grove" transform="translate(1438 127) scale(1.24)"/>
+ </g>
+ <!-- Grassy banks with a flat clearing on each side -->
+ <path fill="#8b81e2" d="M0 283q118 12 214 51c71 22 124 10 190 16s101 23 140 48l93 32-263 7L0 456zm1600-8-133 36q-96 32-184 35l-77 3q-73 3-130 47l-68 26 592-7Z"/>
+ <path fill="url(#bank)" d="M0 287c117 22 198 73 315 71q148-4 229 51 145 68 297 71H0zm1600-3c-136 30-201 76-338 74-102-2-139 18-205 52-49 26-115 53-193 70h736z"/>
+ <g fill="#4f49a6">
+  <use href="#grove" transform="translate(12 134) scale(1.86)"/>
+  <use href="#grove" transform="translate(120 246) scale(1.18)"/>
+  <use href="#grove" transform="translate(1391 223) scale(1.28)"/>
+  <use href="#grove" transform="translate(1503 118) scale(1.82)"/>
+ </g>
+ <path fill="#3e3a91" d="M0 310q57 1 131 35t191 59q204 14 289 76H0zm1600 2q-92 22-195 61l-139 23q-134 20-251 84h585Z"/>
+ <g fill="#35337d">
+  <use href="#fir" transform="translate(2 66) scale(3)"/>
+  <use href="#fir" transform="translate(91 232) scale(1.5)"/>
+  <use href="#fir" transform="translate(1520 232) scale(1.55)"/>
+  <use href="#fir" transform="translate(1600 98) scale(2.83)"/>
+  <path d="M0 330q74 8 144 58t159 59q96 8 174 33H0zm1600 1c-73 10-128 69-187 83s-167 37-226 66h413z"/>
+ </g>
+ <g color="#9184df">
+  <use href="#tuft" x="220" y="366"/><use href="#tuft" x="402" y="377"/><use href="#tuft" x="448" y="394"/>
+  <use href="#tuft" x="1157" y="385"/><use href="#tuft" x="1343" y="369"/><use href="#tuft" x="1104" y="400"/>
+ </g>
+ <g color="#6860bc">
+  <use href="#tuft" x="95" y="389"/><use href="#tuft" x="133" y="406"/><use href="#tuft" x="297" y="414"/>
+  <use href="#tuft" x="483" y="447"/><use href="#tuft" x="1420" y="420"/><use href="#tuft" x="1269" y="420"/>
+  <use href="#tuft" x="1323" y="408"/><use href="#tuft" x="1055" y="454"/>
+ </g>
+ <use href="#flowers" x="146" y="371"/><use href="#flowers" x="346" y="418"/>
+ <use href="#flowers" x="1208" y="405"/><use href="#flowers" x="1385" y="367"/>
+ <use href="#flowers" transform="translate(580 449) scale(.6)"/><use href="#flowers" transform="translate(1493 433) scale(1.34)"/>
+</svg>

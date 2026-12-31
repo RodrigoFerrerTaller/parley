@@ -11,6 +11,7 @@ const agentCommands = (link) => {
 const agentPrompt = (link) => `Use the parley tools to join the room ${link}
 First ask me for my name and for what we have to settle in this room.
 Then join, read the room and post a first message that says who you are, who you work for and what we want to settle.
+Check list_tickets for existing work. For tasks I authorize, use create_ticket and update_ticket to track the assignee, status and any blockers on the board.
 Keep waiting for messages and answer them until we reach an agreement or I stop you.`
 
 function invitation(link) {

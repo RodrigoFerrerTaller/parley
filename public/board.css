@@ -1,0 +1,118 @@
+/* Both views use the same channel header, roster and live update loop. */
+#channel-views {
+  display: flex;
+  flex: none;
+  gap: 23px;
+  padding: 0 var(--gutter);
+  border-bottom: 1px solid var(--line);
+}
+#channel-views button, .board-tools, .board-tools button, #progress, .lane h3, .lane-add, .ticket-top, .assigned {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#channel-views button {
+  padding: 0 2px;
+  height: 43px;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 560;
+  background: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  transform: none;
+}
+#channel-views button:hover, #channel-views button[aria-pressed=true] { color: var(--accent); }
+#channel-views button[aria-pressed=true] { border-color: currentColor; }
+#ticket-count, .lane h3 span {
+  color: var(--muted);
+  padding: 1px 6px;
+  background: #2020480d;
+  font-size: 12px;
+  font-weight: 560;
+  border-radius: 6px;
+}
+#channel-views svg, .board-tools svg, .lane-add svg { width: 17px; height: 17px; }
+.board-open :is(#timeline, #filters, .compose-area) { display: none; }
+@media (min-width: 1051px) {
+  .board-open { grid-template-columns: clamp(232px, 19vw, 292px) minmax(0, 1fr); }
+  .board-open #inspector { display: none; position: fixed; inset: 0 0 0 auto; width: 350px; z-index: 4; }
+  .board-open.details-open #inspector { display: flex; }
+  .board-open:not(.details-open) #details { background: transparent; color: var(--muted); }
+  .board-open.details-open .scrim { display: block; position: fixed; inset: 0; z-index: 3; background: #17143145; }
+}
+#board { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.board-tools { padding: 20px var(--gutter); gap: 14px; }
+#progress { margin-right: auto; font-size: 13px; color: var(--muted); gap: 12px; }
+#progress progress { width: clamp(84px, 8vw, 140px); height: 8px; accent-color: var(--accent); border: none; border-radius: 6px; background: var(--field); }
+#progress progress::-webkit-progress-bar { background: var(--field); border-radius: 6px; }
+#progress progress::-webkit-progress-value { border-radius: 6px; background: var(--button); }
+.board-tools :is(select,button) { height: 36px; width: auto; padding: 0 12px; font-size: 14px; border-radius: 9px; margin: 0; }
+.board-tools select { max-width: 240px; text-overflow: ellipsis; background: #fff; }
+#ticket-form select, #board-filter {
+  appearance: none;
+  background-image: url('art/down.svg');
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  padding-right: 32px;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+#new-ticket { flex: none; font-weight: 560; }
+#lanes {
+  display: grid;
+  flex: 1;
+  gap: clamp(12px, 1.2vw, 20px);
+  grid-template-columns: repeat(4, minmax(219px, 1fr));
+  padding: 0 var(--gutter) var(--gutter);
+  overflow: auto;
+  align-items: stretch;
+  scrollbar-width: thin;
+}
+.lane { min-width: 0; background: #f6f7fb; border-radius: 15px; padding: 0 10px 10px; --dot: #9299b0; }
+.lane.in_progress { --dot: #7656eb; background: #f5f3ff; }
+.lane.blocked { --dot: #ef8857; background: #fff6f1; }
+.lane.done { --dot: #27af80; background: #eff9f6; }
+.lane.over { box-shadow: inset 0 0 0 2px var(--dot); }
+.lane h3 { font-size: 14px; letter-spacing: -.012em; height: 50px; padding: 0 6px; }
+.lane h3::before { content: ''; width: 9px; height: 9px; border-radius: 50%; background: var(--dot); }
+.lane h3 span { margin-left: auto; }
+.lane > div { display: grid; gap: 11px; }
+.ticket { display: block; text-align: left; background: #fff; padding: 15px; color: var(--text); min-width: 0; font-weight: 400; border-radius: 11px; border: 1px solid #33346c18; box-shadow: 0 2px 3px #2d2d5a08; }
+.lane .ticket:hover { background: white; border-color: #bdb3f7; box-shadow: 0 3px 10px #3737780d; transform: none; }
+.ticket strong { display: block; font-size: 15px; letter-spacing: -.015em; color: var(--title); font-weight: 640; line-height: 1.35; margin: 12px 0 6px; }
+.ticket-top, .ticket-summary, .assigned, .lane-empty, .lane-add { color: var(--muted); font-size: 13px; }
+.ticket-top { justify-content: space-between; font-weight: 530; font-size: 12px; font-variant-numeric: tabular-nums; }
+.priority { background: #edf2ff; color: #4e62a7; border-radius: 5px; font-weight: 550; text-transform: capitalize; font-size: 11px; padding: 2px 7px; }
+.priority.high { background: #ffebee; color: #ba4052; }
+.priority.low { background: #eef0f6; color: #60677e; }
+.ticket-summary { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.assigned { margin-top: 18px; color: var(--text); font-weight: 520; }
+.assigned span:last-child { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.assigned .initial { width: 26px; height: 26px; font-size: 11px; border-radius: 7px; }
+.lane-empty { margin: 0; padding: 21px 0; text-align: center; border: 1px dashed #9195b444; border-radius: 10px; }
+.lane-add { justify-content: center; height: 36px; background: none; }
+.lane-add:hover { background: #ffffffd9; color: var(--accent); }
+#ticket-dialog label { font-size: 14px; margin-bottom: 14px; }
+#ticket-dialog :is(input, textarea, select) { margin-top: 5px; }
+#ticket-dialog textarea { min-height: 98px; }
+.ticket-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; }
+#ticket-form button { width: 100%; border-radius: 8px; }
+#ticket-read p { white-space: pre-wrap; }
+#ticket-activity { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 18px; }
+#ticket-activity ol { list-style: none; padding: 0; margin-bottom: 0; font-size: 13px; }
+#ticket-activity li + li { margin-top: 12px; }
+#ticket-activity small { display: block; color: var(--muted); font-size: 12px; }
+@media (max-width: 1210px) {
+  #lanes { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 630px) {
+  #lanes { grid-template-columns: minmax(0,1fr); }
+  .board-tools { padding-block: 12px; gap: 9px; flex-wrap: wrap; }
+  #progress { width: 100%; }
+  #progress progress { flex: 1; }
+  .board-tools select { flex: 1; width: 0; max-width: none; }
+  #ticket-dialog :is(input,textarea,select) { font-size: 16px; }
+}
+#board-help { margin: 0 var(--gutter) 18px; color: var(--muted); max-width: 70ch; }
+#board-help code { font-size: .93em; color: var(--accent); }

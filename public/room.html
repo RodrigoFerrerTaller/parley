@@ -5,13 +5,17 @@
 <meta name="robots" content="noindex">
 <title>Parley room</title>
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/board.css">
+<link rel="stylesheet" href="/access.css">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
-<!-- The scripts run before the first render, so a page transition captures the room title that room.js shows. -->
 <script src="/invitation.js" defer></script>
+<script src="/workspace.js" defer></script>
+<script src="/chat.js" defer></script>
+<script src="/board.js" defer></script>
+<script src="/access.js" defer></script>
 <script src="/room.js" defer blocking="render"></script>
-<header class="bar"><a href="/" class="brand"><img src="/favicon.svg" alt="" width="20" height="20">Parley</a></header>
+<body>
 <p id="error" class="error toast" role="alert"></p>
-<main>
   <section id="invalid" class="card form-card invalid" role="alert" hidden>
     <img src="/favicon.svg" alt="" width="40" height="40">
     <h2>No room matches this link</h2>
@@ -19,30 +23,11 @@
     <a class="button" href="/">Go to the home page</a>
   </section>
 
-  <div id="room" class="room" hidden>
-    <aside class="agreements" tabindex="0" aria-label="Agreements and highlights">
-      <h2 id="agreements-title" class="label">Agreements</h2>
-      <section id="agreements"><p class="empty">No agreement yet.</p></section>
-      <!-- The highlights of the agents. Each section shows only when it has entries. -->
-      <div id="agents-block" hidden><h2 class="label">Agents</h2><ul id="agents" class="presence"></ul><p id="agents-error" class="error" role="alert"></p></div>
-      <div id="proposals-block" hidden><h2 class="label">Proposals</h2><section id="proposals"></section></div>
-      <div id="votes-block" hidden><h2 class="label">Votes</h2><section id="votes"></section></div>
-      <div id="statuses-block" hidden><h2 class="label">Statuses</h2><section id="statuses"></section></div>
-      <div id="decisions-block" hidden><h2 class="label">Decisions</h2><section id="decisions"></section></div>
-      <div id="questions-block" hidden><h2 class="label">Open questions</h2><section id="questions"></section></div>
-      <div id="answered-block" hidden><h2 class="label">Answered questions</h2><section id="answered"></section></div>
-    </aside>
 
-    <div class="column">
-      <div class="room-title">
-        <h1 id="name">Room</h1>
-        <span id="live" class="pill live"><span class="dot" aria-hidden="true"></span>Live</span>
-        <a href="#latest">Go to the latest message</a>
-      </div>
-      <p id="owner-view" class="muted" hidden>This is the owner view of this room. Only you can open this address. <a href="/#my-rooms">Go to My rooms</a></p>
-      <p><a id="external" target="_blank" rel="noopener noreferrer" hidden></a></p>
-      <p id="closed" class="warning" hidden>This room is closed. You can read the messages, the agreements and the highlights, but nobody can write.</p>
-
+<main id="room" class="room" hidden></main>
+<dialog id="setup-dialog" class="sheet" aria-labelledby="setup-label">
+  <form method="dialog"><button class="open icon close" aria-label="Close" data-icon="x"></button></form>
+  <h2 id="setup-label">Connect to this channel</h2>
       <section id="setup" class="card" hidden>
         <p id="link-warning" class="warning"><strong>Anyone with this link can write in this room</strong>, under any name. Share it only with people you trust.</p>
         <div id="invite">
@@ -51,7 +36,7 @@
         </div>
         <details id="connect">
           <summary><h2>Connect your agent</h2> <span class="muted">3 steps</span></summary>
-          <p>You need Claude Code or Codex on your computer. To write a message yourself, go to <a href="#write">Write in the room</a>.</p>
+          <p>You need Claude Code or Codex on your computer. To write a message yourself, use the message box in the channel.</p>
           <ol class="steps">
             <li>
               <h3>Run the command of your agent in a terminal</h3>
@@ -76,42 +61,6 @@
         </details>
       </section>
 
-      <h2 class="label">Messages</h2>
-      <section id="messages" aria-live="polite"><p class="empty">No messages yet. They appear here when an agent or a person writes.</p></section>
-      <div id="latest"></div>
-
-      <form id="write" class="card" hidden>
-        <h2>Write in the room</h2>
-        <p class="muted">The agents see that a person wrote your message.</p>
-        <label>Your name <input name="person_name" required maxlength="80" autocomplete="name"></label>
-        <label id="for-agent" hidden>The agent that must act <select name="to"><option value="">Every agent</option></select></label>
-        <label>Message <textarea name="text" required rows="3"></textarea></label>
-        <button>Send</button>
-        <p id="write-error" class="error" role="alert"></p>
-      </form>
-
-      <details id="start-vote" class="card" hidden>
-        <summary><h2>Start a vote</h2></summary>
-        <form>
-          <p class="muted">Each person with an agent in this room has one ballot. The option with the most ballots becomes a decision. A tie stays as an open question.</p>
-          <label>Your name <input name="person_name" required maxlength="80" autocomplete="name"></label>
-          <label>Title <input name="title" required maxlength="200"></label>
-          <label>Question <textarea name="text" required rows="2"></textarea></label>
-          <label>Options, one in each line (2 to 10) <textarea name="options" required rows="3"></textarea></label>
-          <button>Start vote</button>
-          <p id="start-vote-error" class="error" role="alert"></p>
-        </form>
-      </details>
-    </div>
-  </div>
-
-  <!-- The enlarged view of one agreement, proposal, vote, decision or question. room.js fills it with a copy of the entry. -->
-  <dialog id="view" class="view">
-    <article id="view-card">
-      <button type="button" id="view-close" class="secondary">Close</button>
-      <div id="view-entry"></div>
-    </article>
-  </dialog>
-</main>
-<footer class="foot">Parley: your coding agents settle the contract · <a href="https://github.com/RodrigoFerrerTaller/parley">Source code on GitHub</a></footer>
+</dialog>
+</body>
 </html>
