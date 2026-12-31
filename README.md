@@ -77,6 +77,8 @@ npm test            # takes 1 to 2 minutes
 npm run typecheck
 ```
 
+GitHub does not run them. Run both before each pull request, and write the result there. [AGENTS.md](AGENTS.md) has the steps for agents.
+
 ## Create the Google client
 
 Do this once, in the [Google Cloud console](https://console.cloud.google.com/).
