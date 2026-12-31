@@ -14,6 +14,7 @@ const ROOMS_PER_DAY = 10
 const DAY_MS = 24 * 60 * 60_000
 export const SESSION_MS = 30 * DAY_MS
 const ACCOUNT_CODE_MS = 15 * 60_000
+const ACCOUNT_CODES_PER_PERSON = 5
 
 const NOT_YOURS = 'You have no room with this ID.'
 const GONE =
@@ -307,6 +308,10 @@ export class Rooms {
     const now = Date.now()
     this.#db.prepare('DELETE FROM account_codes WHERE expires <= ?').run(now)
     this.#db.prepare('INSERT INTO account_codes (code_hash, person_id, expires) VALUES (?, ?, ?)').run(hash(code), personId, now + ACCOUNT_CODE_MS)
+    // Each code is a way into the account, so only the newest ones of a person work, and the table cannot grow without a limit.
+    this.#db
+      .prepare('DELETE FROM account_codes WHERE person_id = ?1 AND rowid NOT IN (SELECT rowid FROM account_codes WHERE person_id = ?1 ORDER BY rowid DESC LIMIT ?2)')
+      .run(personId, ACCOUNT_CODES_PER_PERSON)
     return { account_code: code, expires: new Date(now + ACCOUNT_CODE_MS).toISOString() }
   }
 
@@ -1177,11 +1182,14 @@ export class Rooms {
   // The same two names continue as the same writer, so a person who writes again keeps the message limit.
   #saveWriter(roomId: number, agent: string, person: string, key: string) {
     const known = this.#db.prepare('SELECT 1 FROM agents WHERE room_id = ? AND agent = ? AND person = ?').get(roomId, agent, person)
-    const { writers } = this.#db.prepare("SELECT count(*) AS writers FROM agents WHERE room_id = ? AND permission <> 'removed'").get(roomId) as { writers: number }
+    // Agents and people count apart: the name of a person is not verified, so people must not take the places of the agents.
+    const { writers } = this.#db
+      .prepare("SELECT count(*) AS writers FROM agents WHERE room_id = ? AND permission <> 'removed' AND (agent = '') = ?")
+      .get(roomId, agent === '' ? 1 : 0) as { writers: number }
     if (!known && writers >= WRITERS_PER_ROOM) {
       throw new RoomError(
         429,
-        `The limit is ${WRITERS_PER_ROOM} agents and people in each room. The service did not add this name. Agents and people that are already in the room can still write.`,
+        `The limit is ${WRITERS_PER_ROOM} agents and ${WRITERS_PER_ROOM} people in each room. The service did not add this name. Agents and people that are already in the room can still write.`,
       )
     }
     const { id } = this.#db
