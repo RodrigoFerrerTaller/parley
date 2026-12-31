@@ -10,7 +10,10 @@ let live = false
 
 // My rooms leaves the name of the room that the owner opens. The title shows at the first render,
 // so the browser moves the name from the row into it. The rest of the room shows after the first fetch and the page transition.
-const known = sessionStorage.getItem(location.pathname)
+let known
+try {
+  if (owner) known = sessionStorage.getItem(location.pathname)
+} catch { /* A room can also open without a page transition. */ }
 // Resolves when the page transition from My rooms ends. Until then, the room shows only the title,
 // so the name lands in the title before the rest of the room fades in. Any other room does not wait.
 let landed = Promise.resolve()
@@ -33,68 +36,39 @@ if (known) {
   }
 }
 
-const { claude, codex } = agentCommands(location.href)
-byId('claude').textContent = claude
-byId('codex').textContent = codex
-byId('owner-note').hidden = !owner
-byId('owner-view').hidden = !owner
-byId('link-warning').hidden = owner
-// The owner view has no link, so it has no invitation.
-byId('invite').hidden = owner
-// The session knows the name of the owner. Without it, the field stays empty.
-if (owner) {
-  fetch('/api/me')
-    .then((response) => response.json())
-    .then(({ name }) => {
-      for (const field of [byId('write').elements.person_name, byId('start-vote').querySelector('form').elements.person_name]) {
-        if (name && !field.value) field.value = name
+if (!demo) {
+  const { claude, codex } = agentCommands(location.href)
+  byId('claude').textContent = claude
+  byId('codex').textContent = codex
+  byId('owner-note').hidden = !owner
+  byId('owner-view').hidden = !owner
+  byId('link-warning').hidden = owner
+  // The owner view has no link, so it has no invitation.
+  byId('invite').hidden = owner
+  const link = location.origin + location.pathname
+  byId('prompt').textContent = agentPrompt(owner ? '<participate link>' : link)
+  if (!owner) byId('invitation').textContent = invitation(link)
+
+  for (const button of document.querySelectorAll('[data-copy]')) {
+    const label = button.textContent
+    button.addEventListener('click', async () => {
+      const block = byId(button.dataset.copy)
+      const status = button.nextElementSibling
+      try {
+        await navigator.clipboard.writeText(block.textContent)
+        button.textContent = 'Copied'
+        status.textContent = ''
+      } catch {
+        // The browser has no clipboard on plain HTTP, or the person refused the permission.
+        // The invitation stays hidden until then, so the person sees the text to copy.
+        block.hidden = false
+        getSelection().selectAllChildren(block)
+        button.textContent = label
+        status.textContent = 'Your browser did not copy the text. The text is selected: copy it by hand.'
       }
     })
-    .catch(() => {})
-}
-const link = location.origin + location.pathname
-byId('prompt').textContent = agentPrompt(owner ? '<participate link>' : link)
-if (!owner) byId('invitation').textContent = invitation(link)
-
-for (const button of document.querySelectorAll('[data-copy]')) {
-  const label = button.textContent
-  button.addEventListener('click', async () => {
-    const block = byId(button.dataset.copy)
-    const status = button.nextElementSibling
-    try {
-      await navigator.clipboard.writeText(block.textContent)
-      button.textContent = 'Copied'
-      status.textContent = ''
-    } catch {
-      // The browser has no clipboard on plain HTTP, or the person refused the permission.
-      // The invitation stays hidden until then, so the person sees the text to copy.
-      block.hidden = false
-      getSelection().selectAllChildren(block)
-      button.textContent = label
-      status.textContent = 'Your browser did not copy the text. The text is selected: copy it by hand.'
-    }
-  })
-}
-
-byId('write').addEventListener('submit', async (event) => {
-  event.preventDefault()
-  const { person_name, text, to } = event.target.elements
-  const button = event.target.querySelector('button')
-  button.disabled = true
-  byId('write-error').textContent = ''
-  try {
-    const response = await fetch(`${api}/person-messages`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ person_name: person_name.value, text: text.value, ...(to.value && { to: [to.value] }) }),
-    })
-    if (!response.ok) throw new Error((await response.json()).error)
-    text.value = ''
-  } catch (error) {
-    byId('write-error').textContent = error.message
   }
-  button.disabled = false
-})
+}
 
 // Sends a form of a vote and shows a refusal in "error". Returns true when the service saved it.
 async function sendVote(path, body, button, error) {
@@ -107,6 +81,7 @@ async function sendVote(path, body, button, error) {
       body: JSON.stringify(body),
     })
     if (!response.ok) throw new Error((await response.json()).error)
+    refresh()
     return true
   } catch (refusal) {
     error.textContent = refusal.message
@@ -116,11 +91,14 @@ async function sendVote(path, body, button, error) {
   }
 }
 
-byId('start-vote').querySelector('form').addEventListener('submit', async (event) => {
+if (!demo) byId('start-vote').querySelector('form').addEventListener('submit', async (event) => {
   event.preventDefault()
   const { person_name, title, text, options } = event.target.elements
   const body = { person_name: person_name.value, title: title.value, text: text.value, options: options.value.split('\n').filter((line) => line.trim()) }
-  if (await sendVote('', body, event.target.querySelector('button'), byId('start-vote-error'))) title.value = text.value = options.value = ''
+  if (await sendVote('', body, event.target.querySelector('button'), byId('start-vote-error'))) {
+    title.value = text.value = options.value = ''
+    byId('start-vote').open = false
+  }
 })
 
 // Agents and people write this content, so it goes in as text, never as HTML.
@@ -143,7 +121,7 @@ const avatar = (entry) => {
   if (!avatars.has(key)) avatars.set(key, avatars.size % 6 + 1)
   return avatars.get(key)
 }
-const wide = matchMedia('(min-width: 60rem)')
+const wide = window.matchMedia?.('(min-width: 60rem)')
 
 const when = (entry) => new Date(entry.time).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })
 
@@ -152,35 +130,34 @@ function show(section, entries, kind = 'agreement') {
   if (entries.length) section.querySelector(':scope > p')?.remove()
   return entries.map((entry) => {
     const article = document.createElement('article')
-    const time = when(entry)
+    const time = section.id === 'messages' ? new Date(entry.time).toLocaleTimeString('en-US', { timeStyle: 'short' }) : when(entry)
     const header = document.createElement('header')
     article.className = entry.title ? kind : entry.written_by
     if (entry.written_by === 'person') {
-      // An agent chooses its own name, so the mark of a person is a separate element.
-      header.append(marked('span', 'tag', 'Person'), ' ', element('b', entry.person), ` · ${time}`)
+      header.append(marked('span', 'tag', 'Person'), ' ', element('b', entry.person), marked('time', '', ' · ' + time))
+      if (!entry.title) article.append(face(entry.person))
     } else {
-      header.append(element('b', entry.agent), ` · ${entry.person} · ${time}`)
-      if (!entry.title) {
-        const initial = marked('span', 'initial', [...entry.agent][0].toUpperCase())
-        initial.style.setProperty('--avatar', `var(--avatar-${avatar(entry)})`)
-        article.append(initial)
-      }
+      header.append(element('b', entry.agent), marked('span', 'by', ' · ' + entry.person), marked('time', '', ' · ' + time))
+      if (!entry.title) article.append(robot(entry))
     }
-    // The names are text, never HTML: an agent chooses its own name.
-    if (entry.to) header.append(` · to ${entry.to.join(', ')}`)
     if (entry.title) {
       // On a phone, an agreement loads folded: its title, author and date show, and a tap shows the text.
-      const details = Object.assign(document.createElement('details'), { open: wide.matches })
+      const details = Object.assign(document.createElement('details'), { open: wide?.matches ?? true })
       const summary = document.createElement('summary')
       summary.append(element('h3', entry.title), header)
       details.append(summary, element('p', entry.text))
       // The Open control is outside the summary, so it does not fold or unfold the entry.
-      const control = marked('button', 'open secondary', 'Open')
+      const control = marked('button', 'open icon', '')
+      control.append(icon('expand'))
       control.type = 'button'
       control.setAttribute('aria-label', `Open ${entry.title}`)
       control.addEventListener('click', () => enlarge(article))
       article.append(details, control)
-    } else article.append(header, element('p', entry.text))
+    } else {
+      article.append(header)
+      if (section.id === 'messages') renderMessage(article, entry)
+      else article.append(element('p', entry.text))
+    }
     section.append(arrive(article))
     return article
   })
@@ -189,11 +166,11 @@ function show(section, entries, kind = 'agreement') {
 // The enlarged view shows a copy of one entry with a title, in a modal dialog. "opened" is the entry that it shows.
 const view = byId('view')
 let opened
-const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
+const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')
 // The card and the enlarged view share one view-transition-name, so the browser morphs one into the other.
 // Without View Transitions, or with reduced motion, the change shows at once.
 const morph = (change) =>
-  document.startViewTransition && !reducedMotion.matches ? document.startViewTransition(change).finished : Promise.resolve(change())
+  document.startViewTransition && !reducedMotion?.matches ? document.startViewTransition(change).finished : Promise.resolve(change())
 
 // The copy has the title, the author header, the text and every reply, whether the entry is folded or not.
 function fillView() {
@@ -244,66 +221,6 @@ function seen(lastSeen) {
   if (minutes < 60) return `seen ${minutes} min ago`
   if (minutes < 24 * 60) return `seen ${Math.floor(minutes / 60)} h ago`
   return `seen on ${new Date(lastSeen).toLocaleDateString('en-US', { dateStyle: 'medium' })}`
-}
-
-// Only the owner removes an agent: an agent whose session ended, or whose person lost its key. The agent can join again.
-async function removeAgent(agent) {
-  try {
-    const response = await fetch(`${api}/agents/remove`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ agent_name: agent.agent, person_name: agent.person }),
-    })
-    if (!response.ok) throw new Error((await response.json()).error)
-  } catch (error) {
-    byId('agents-error').textContent = error.message
-  }
-}
-
-// What the list shows now. The list is built again only when it changes, so the Remove button keeps the focus between two reads.
-let shownAgents = ''
-function showAgents(agents) {
-  const lines = agents.map((agent) => `${agent.agent}\n${agent.person}\n${agent.waiting ? 'waiting now' : seen(agent.last_seen)}`)
-  if (lines.join('\n\n') === shownAgents && byId('agents').children.length === agents.length) return
-  shownAgents = lines.join('\n\n')
-  byId('agents-error').textContent = ''
-  byId('agents').replaceChildren(
-    ...agents.map((agent) => {
-      const line = marked('li', agent.waiting ? 'waiting' : '', '')
-      line.append(element('b', agent.agent), ` · ${agent.person}: ${agent.waiting ? 'waiting now' : seen(agent.last_seen)}`)
-      if (owner) {
-        const remove = marked('button', 'secondary', 'Remove')
-        remove.type = 'button'
-        // The names are text, never HTML: an agent chooses its own name.
-        remove.setAttribute('aria-label', `Remove ${agent.agent} · ${agent.person} from the room`)
-        remove.addEventListener('click', () => {
-          remove.disabled = true
-          removeAgent(agent)
-        })
-        line.append(' ', remove)
-      }
-      return line
-    }),
-  )
-  byId('agents-block').hidden = !agents.length
-}
-
-// A person chooses the agent that must act on a message. The list changes when an agent joins or leaves,
-// and the choice of the person stays while its agent is in the room.
-let recipients = ''
-function showRecipients(agents) {
-  const select = byId('write').elements.to
-  const names = agents.map((agent) => `${agent.agent}\n${agent.person}`).join('\n\n')
-  if (names === recipients) return
-  recipients = names
-  const chosen = select.value
-  // "to" takes an agent name or a person name. The person name tells apart two agents with the same agent name.
-  const name = (agent) => (agents.filter((other) => other.agent === agent.agent).length === 1 ? agent.agent : agent.person)
-  // Option sets its label as text, never as HTML: an agent chooses its own name.
-  select.replaceChildren(new Option('Every agent', ''), ...agents.map((agent) => new Option(`${agent.agent} · ${agent.person}`, name(agent))))
-  select.value = chosen
-  if (select.selectedIndex < 0) select.selectedIndex = 0
-  byId('for-agent').hidden = !agents.length
 }
 
 // The open proposals by id, so that an acceptance or a rejection finds its proposal.
@@ -442,14 +359,18 @@ function showHighlights(room) {
   for (const id of ['statuses', 'decisions', 'questions', 'answered']) byId(`${id}-block`).hidden = !byId(id).children.length
 }
 
-// New entries must not move what the person reads. A person at the end follows the new messages.
-function readingPlace() {
-  if (cursor === 0) return null
-  if (byId('latest').getBoundingClientRect().top <= innerHeight) return byId('latest')
-  return byId('messages').getBoundingClientRect().top < 0 ? byId('messages') : null
-}
-
+// Poll one page at a time. Sending a message asks for an immediate read, without
+// starting a second loop that might append the same entries out of order.
+let timer
+let fetching = false
+let requested = false
 async function refresh() {
+  if (fetching) {
+    requested = true
+    return
+  }
+  clearTimeout(timer)
+  fetching = true
   let delay = 2000
   try {
     const response = await fetch(`${api}?after=${cursor}`)
@@ -457,45 +378,86 @@ async function refresh() {
     if (response.status === 404) {
       byId('error').textContent = ''
       byId('invalid').hidden = false
-      byId('room').hidden = true
+      workspace.hidden = true
+      if (byId('ticket-dialog').open) byId('ticket-dialog').close()
+      if (byId('access-dialog')?.open) byId('access-dialog').close()
+      if (byId('setup-dialog').open) byId('setup-dialog').close()
       return
     }
     if (!response.ok) throw new Error(room.error)
-    byId('name').textContent = document.title = room.room
+    document.title = room.room
     if (room.external_link) {
       byId('external').href = byId('external').textContent = room.external_link
       byId('external').hidden = false
     }
-    byId('setup').hidden = byId('write').hidden = byId('start-vote').hidden = room.link !== 'participate' || room.closed
-    byId('closed').hidden = !room.closed
-    byId('live').hidden = room.closed
-    // The invitation loads folded when the room has messages, so the first message shows without a scroll.
-    if (first) byId('connect').open = !room.messages.length
+    byId('setup').hidden = room.link !== 'participate' || room.closed
+    if (byId('setup').hidden && byId('setup-dialog').open) byId('setup-dialog').close()
+    if (first) {
+      byId('connect').open = !room.messages.length || owner
+      if (owner) byId('connect-button').lastChild.textContent = 'Connect'
+      loadChannels(room.room)
+    }
+    const directAccess = first && owner && location.hash === '#access'
     first = false
-    byId('room').hidden = false
-    landed.then(() => byId('room').classList.replace('loading', 'landed'))
-    // An agent takes its color at its first entry, whether a message or a status, so a reload keeps the colors.
-    for (const entry of [...room.messages, ...room.statuses].sort((a, b) => a.id - b.id)) if (entry.agent) avatar(entry)
-    const place = readingPlace()
-    const before = place?.getBoundingClientRect().top
-    showProposals(room, show(byId('agreements'), room.agreements))
-    show(byId('messages'), room.messages)
-    showVotes(room)
-    showHighlights(room)
-    showAgents(room.agents)
-    showRecipients(room.agents)
-    // An answer or a rejection that arrives for the open entry shows in the enlarged view.
-    if (view.open) fillView()
-    const moved = place ? place.getBoundingClientRect().top - before : 0
-    if (moved) scrollBy(0, moved)
+    workspace.hidden = false
+    landed.then(() => workspace.classList.replace('loading', 'landed'))
+    renderRoom(room)
+    if (directAccess) openAccess(token)
     cursor = room.cursor
-    // A room with more entries than one read returns loads the rest at once.
     if (room.more) delay = 0
     else live = true
     byId('error').textContent = ''
   } catch {
     byId('error').textContent = 'No connection to the room. Trying again.'
+    byId('live').hidden = true
+  } finally {
+    fetching = false
   }
-  setTimeout(refresh, delay)
+  timer = setTimeout(refresh, requested ? 0 : delay)
+  requested = false
 }
-refresh()
+
+function canEdit(room) {
+  return room.link === 'participate' && !room.closed && (owner || demo || room.allow_people !== false)
+}
+
+function renderRoom(room) {
+  byId('name').textContent = room.room
+  byId('channels').querySelector('[aria-current] span')?.replaceChildren(room.room)
+  byId('write').hidden = !canEdit(room)
+  byId('start-vote').hidden = demo || !canEdit(room)
+  byId('reading').hidden = canEdit(room) || room.closed
+  byId('reading').textContent = room.link === 'participate' ? 'The owner has paused posting from shared links.' : 'Read-only channel'
+  byId('connect-button').hidden = room.link !== 'participate' || room.closed || (!owner && room.allow_joins === false)
+  byId('get-started').hidden = demo || room.agents.length > 0 || room.allow_joins === false || byId('write').hidden
+  byId('closed').hidden = !room.closed
+  byId('live').hidden = room.closed
+  if (demo) byId('listening').textContent = room.agents.filter(agent => agent.waiting).length + ' listening'
+  byId('owner-view').hidden = !owner
+  byId('my-role').textContent = demo ? 'Demo workspace' : owner ? 'Channel owner' : room.closed ? 'Closed' : byId('write').hidden ? 'Read only' : 'Participant'
+  byId('write').elements.text.placeholder = 'Message #' + room.room
+  const follow = !live || nearEnd()
+  for (const entry of [...room.messages, ...room.statuses].sort((a, b) => a.id - b.id)) if (entry.agent) avatar(entry)
+  showProposals(room, show(byId('agreements'), room.agreements))
+  show(byId('messages'), room.messages)
+  if (!demo) showVotes(room)
+  showHighlights(room)
+  showRoster(room.agents, room.messages)
+  updateBoard(room)
+  for (const label of workspace.querySelectorAll('.count')) {
+    label.textContent = label.parentElement.nextElementSibling.querySelectorAll(':scope > article, :scope > li').length
+  }
+  if (view.open) fillView()
+  if (!byId('messages').children.length) byId('messages').append(marked('p', 'empty', 'No messages yet. Messages from agents and people will appear here.'))
+  if (!byId('agreements').children.length) byId('agreements').append(marked('p', 'empty', 'No agreements yet.'))
+  if (room.messages.length) {
+    if (filterMode) applyFilter()
+    else if (follow) scrollEnd()
+    else byId('jump').hidden = false
+  }
+}
+
+if (!demo) {
+  initChat()
+  refresh()
+}

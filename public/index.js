@@ -1,5 +1,3 @@
-const byId = (id) => document.getElementById(id)
-
 async function request(path, body) {
   const response = await fetch(path, body && {
     method: 'POST',
@@ -21,7 +19,8 @@ function showLinks(title, room) {
     button.textContent = button.dataset.label
     button.parentElement.nextElementSibling.textContent = ''
   }
-  byId('open').href = room.participate_link
+  byId('links').dataset.id = room.id
+  byId('open').href = '/my-rooms/' + room.id
   byId('links').hidden = false
   byId('create').hidden = true
 }
@@ -53,11 +52,12 @@ function ask(question, label, action) {
   byId('replace').onclick = action
   byId('confirm').hidden = false
   byId('keep').focus()
+  byId('confirm').scrollIntoView?.({ block: 'nearest' })
 }
 const askToReplace = (room) =>
-  ask(`Replace the links of "${room.name}"? The old links stop working at once, for people and for agents. The messages and agreements stay.`, 'Replace links', () => replaceLinks(room))
+  ask(`Replace the links of "${room.name}"? The old links stop working at once, for people and for agents. The messages, tickets and agreements stay.`, 'Replace links', () => replaceLinks(room))
 const askToDelete = (room) =>
-  ask(`Delete "${room.name}"? Its links, messages and agreements stop existing. You cannot undo this.`, 'Delete room', () => change(room, 'delete'))
+  ask(`Delete "${room.name}"? Its links, tickets, messages and agreements stop existing. You cannot undo this.`, 'Delete room', () => change(room, 'delete'))
 byId('keep').addEventListener('click', () => (byId('confirm').hidden = true))
 
 function askToRename(room) {
@@ -90,11 +90,18 @@ async function replaceLinks(room) {
   byId('rooms-error').textContent = ''
   try {
     showLinks(`New links of "${room.name}"`, await request(`/api/my-rooms/${room.id}/links`, {}))
-    byId('links').scrollIntoView({ block: 'center' })
+    byId('links').scrollIntoView?.({ block: 'center' })
   } catch (error) {
     byId('rooms-error').textContent = error.message
   }
 }
+
+document.addEventListener('click', event => {
+  for (const menu of document.querySelectorAll('#rooms details[open]')) if (!menu.contains(event.target)) menu.open = false
+})
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') for (const menu of document.querySelectorAll('#rooms details[open]')) menu.open = false
+})
 
 async function showRooms() {
   try {
@@ -123,11 +130,25 @@ async function showRooms() {
       open.addEventListener('click', () => {
         document.querySelector('.shared-name')?.classList.remove('shared-name')
         name.classList.add('shared-name')
-        sessionStorage.setItem(open.pathname, room.name)
+        try { sessionStorage.setItem(open.pathname, room.name) } catch { /* The link works without storage. */ }
       })
       const actions = document.createElement('span')
       actions.className = 'actions'
-      actions.append(open)
+      const access = marked('a', 'access-link', 'Manage access')
+      access.prepend(icon('shield'))
+      access.href = open.href + '#access'
+      access.onclick = event => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey) return
+        event.preventDefault()
+        openAccess(room.id)
+      }
+      const menu = element('details', '')
+      const toggle = element('summary', '')
+      toggle.append(icon('more'))
+      toggle.setAttribute('aria-label', 'Manage ' + room.name)
+      const options = marked('div', 'room-options', '')
+      menu.append(toggle, options)
+      actions.append(open, access, menu)
       for (const [label, onClick] of [
         ['Replace links', () => askToReplace(room)],
         ['Rename', () => askToRename(room)],
@@ -135,10 +156,15 @@ async function showRooms() {
         ['Delete', () => askToDelete(room)],
       ]) {
         const button = Object.assign(document.createElement('button'), { type: 'button', className: label === 'Delete' ? 'secondary delete' : 'secondary', textContent: label })
-        button.addEventListener('click', onClick)
-        actions.append(button)
+        button.addEventListener('click', () => {
+          menu.open = false
+          onClick()
+        })
+        options.append(button)
       }
-      item.append(text, actions)
+      const stats = marked('span', 'agent-count', room.agent_count + (room.agent_count === 1 ? ' agent' : ' agents'))
+      stats.prepend(icon('bot'))
+      item.append(text, stats, actions)
       return item
     }))
   } catch (error) {
@@ -159,9 +185,17 @@ byId('create').addEventListener('submit', async (event) => {
   }
 })
 
+byId('another').onclick = () => {
+  byId('links').hidden = true
+  byId('create').reset()
+  byId('create').hidden = false
+  byId('create').elements.name.focus()
+}
+
 byId('sign-out').addEventListener('click', async () => {
   try {
     await request('/auth/sign-out', {})
+    try { sessionStorage.removeItem('parley:shared') } catch { /* Storage disabled. */ }
     location.href = '/'
   } catch (error) {
     byId('notice').textContent = error.message
@@ -173,17 +207,29 @@ async function start() {
   if (result === 'cancelled') byId('notice').textContent = 'You cancelled the sign-in. You can try again.'
   if (result === 'failed') byId('notice').textContent = 'The sign-in failed. Try again.'
   try {
-    const { sign_in_configured, name } = await request('/api/me')
-    byId('not-configured').hidden = sign_in_configured
-    byId('sign-in').hidden = name !== null || !sign_in_configured
+    const { sign_in_configured, name } = location.protocol === 'file:'
+      ? { sign_in_configured: false, name: null }
+      : await request('/api/me')
+    if (!workspace.isConnected || !window.document) return
+    byId('manage').hidden = name === null
+    if (sign_in_configured && !name) {
+      byId('connect-button').lastChild.textContent = 'Sign in'
+      byId('connect-button').setAttribute('aria-label', 'Sign in')
+      byId('connect-button').onclick = () => { location.href = '/auth/google' }
+    }
+
     byId('account').hidden = byId('create').hidden = byId('my-rooms').hidden = name === null
     // A signed-in person came to work with rooms, so the page does not repeat the pitch.
     byId('pitch').hidden = byId('how').hidden = name !== null
     byId('person').textContent = name
     if (name !== null) showRooms()
+    else initWelcome(sign_in_configured)
+    if (name && location.hash === '#create') byId('create').elements.name.focus()
     // The section loads hidden, so the browser does not jump to it by itself.
-    if (name !== null && location.hash === '#my-rooms') byId('my-rooms').scrollIntoView()
+    if (name !== null && location.hash === '#my-rooms') byId('my-rooms').scrollIntoView?.()
   } catch {
+    if (!window.document) return
+    initWelcome(false)
     byId('notice').textContent = 'No connection to Parley. Reload the page.'
   }
 }
