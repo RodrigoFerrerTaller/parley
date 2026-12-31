@@ -18,7 +18,8 @@ let output = ''
 
 async function start(variables: Record<string, string> = { GOOGLE_CLIENT_ID: 'test-client', GOOGLE_CLIENT_SECRET: 'test-secret' }) {
   server = spawn(process.execPath, ['--import', './test/fake-google.ts', 'src/server.ts'], {
-    env: { ...process.env, PORT: '0', RAILWAY_VOLUME_MOUNT_PATH: dataDir, ...variables },
+    // All the tests come from one address, so they run with a high limit of requests. One test sets a low limit.
+    env: { ...process.env, PORT: '0', RAILWAY_VOLUME_MOUNT_PATH: dataDir, REQUESTS_PER_MINUTE: '100000', ...variables },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   for (const stream of [server.stdout!, server.stderr!]) stream.on('data', (data) => (output += data))
@@ -307,7 +308,7 @@ test('HTTP: agents join, post, wait and record; the read token returns the agree
   const ana = await joinAs(token, 'Claude Code', 'Ana')
   const beto = await joinAs(token, 'Codex', 'Beto')
 
-  const waiting = api(`/${token}/wait?after=0&agent_key=${beto}`)
+  const waiting = api(`/${token}/wait?after=0`, undefined, { authorization: `Bearer ${beto}` })
   const started = Date.now()
   await api(`/${token}/messages`, { agent_key: ana, text: 'GET /orders?' })
   const { body } = await waiting
@@ -405,7 +406,7 @@ test('a stop ends the open waits with nothing_new, and the server exits without 
 test('HTTP: a waiting agent receives the message of a person within 5 seconds', async () => {
   const { token, readToken } = await createRoom()
   const agent_key = await joinAs(token, 'Codex', 'Ana')
-  const waiting = api(`/${token}/wait?after=0&agent_key=${agent_key}`)
+  const waiting = api(`/${token}/wait?after=0`, undefined, { authorization: `Bearer ${agent_key}` })
   const started = Date.now()
   const person = { person_name: 'Ana', text: 'Use cents, not euros.' }
   assert.equal((await api(`/${token}/person-messages`, person)).status, 201)
@@ -2662,4 +2663,44 @@ test('security hardening: API answers are not stored, and pages are isolated fro
   }
   // The pages keep their own cache rule, so the browser still checks them again.
   assert.notEqual((await visit('/style.css')).headers.get('cache-control'), 'no-store')
+})
+
+test('security hardening: a wait refuses an agent key in the address and names the header', async () => {
+  const { token } = await createRoom()
+  const key = await joinAs(token, 'Codex', 'Ana')
+  const refused = await api(`/${token}/wait?after=0&agent_key=${key}`)
+  assert.equal(refused.status, 400)
+  assert.match(refused.body.error, /"Authorization: Bearer" header/)
+  assert.ok(!JSON.stringify(refused.body).includes(key))
+  await api(`/${token}/messages`, { agent_key: await joinAs(token, 'Claude Code', 'Beto'), text: 'Hello.' })
+  const waited = await api(`/${token}/wait?after=0`, undefined, { authorization: `Bearer ${key}` })
+  assert.equal(waited.status, 200)
+  assert.equal(waited.body.status, 'new')
+})
+
+test('security hardening: one address has a limit of requests per minute; the pages and the health check have none', async () => {
+  await stop()
+  await start({ GOOGLE_CLIENT_ID: 'test-client', GOOGLE_CLIENT_SECRET: 'test-secret', REQUESTS_PER_MINUTE: '5' })
+  try {
+    for (let i = 0; i < 5; i++) assert.equal((await visit('/api/joined-rooms')).status, 401)
+    const refused = await visit('/api/joined-rooms')
+    assert.equal(refused.status, 429)
+    assert.equal(refused.headers.get('retry-after'), '60')
+    assert.match((await refused.json()).error, /limit is 5 requests per minute from one address/)
+    assert.equal((await visit('/mcp')).status, 429)
+    assert.equal((await visit('/auth/google')).status, 429)
+    assert.equal((await visit('/health')).status, 200)
+    assert.equal((await visit('/')).status, 200)
+    assert.equal((await visit('/style.css')).status, 200)
+  } finally {
+    await stop()
+    await start()
+  }
+  // A limit that is not a number greater than 0 stops the start, and the error names the variable.
+  const broken = spawn(process.execPath, ['src/server.ts'], { env: { ...process.env, PORT: '0', RAILWAY_VOLUME_MOUNT_PATH: dataDir, REQUESTS_PER_MINUTE: 'many' }, stdio: ['ignore', 'ignore', 'pipe'] })
+  let errors = ''
+  broken.stderr!.on('data', (data) => (errors += data))
+  const [code] = await once(broken, 'exit')
+  assert.notEqual(code, 0)
+  assert.match(errors, /REQUESTS_PER_MINUTE must be a number greater than 0/)
 })

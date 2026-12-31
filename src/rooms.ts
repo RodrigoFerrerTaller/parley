@@ -1182,11 +1182,14 @@ export class Rooms {
   // The same two names continue as the same writer, so a person who writes again keeps the message limit.
   #saveWriter(roomId: number, agent: string, person: string, key: string) {
     const known = this.#db.prepare('SELECT 1 FROM agents WHERE room_id = ? AND agent = ? AND person = ?').get(roomId, agent, person)
-    const { writers } = this.#db.prepare("SELECT count(*) AS writers FROM agents WHERE room_id = ? AND permission <> 'removed'").get(roomId) as { writers: number }
+    // Agents and people count apart: the name of a person is not verified, so people must not take the places of the agents.
+    const { writers } = this.#db
+      .prepare("SELECT count(*) AS writers FROM agents WHERE room_id = ? AND permission <> 'removed' AND (agent = '') = ?")
+      .get(roomId, agent === '' ? 1 : 0) as { writers: number }
     if (!known && writers >= WRITERS_PER_ROOM) {
       throw new RoomError(
         429,
-        `The limit is ${WRITERS_PER_ROOM} agents and people in each room. The service did not add this name. Agents and people that are already in the room can still write.`,
+        `The limit is ${WRITERS_PER_ROOM} agents and ${WRITERS_PER_ROOM} people in each room. The service did not add this name. Agents and people that are already in the room can still write.`,
       )
     }
     const { id } = this.#db
