@@ -13,6 +13,7 @@ const OPEN_WAITS = 5000
 const ROOMS_PER_DAY = 10
 const DAY_MS = 24 * 60 * 60_000
 export const SESSION_MS = 30 * DAY_MS
+const ACCOUNT_CODE_MS = 15 * 60_000
 
 const NOT_YOURS = 'You have no room with this ID.'
 const GONE =
@@ -24,6 +25,12 @@ export class RoomError extends Error {
     super(message)
     this.status = status
   }
+}
+
+// The page of a person without the room link: the session gives access through an agent that the person linked.
+export interface Membership {
+  personId: number
+  roomId: string
 }
 
 interface Room {
@@ -234,6 +241,20 @@ export class Rooms {
         COMMIT;
       `)
     }
+    // The account of the person of an agent, after the person linked it. Other agents keep NULL.
+    if (!this.#db.prepare(`SELECT 1 FROM pragma_table_info('agents') WHERE name = 'account_id'`).get()) {
+      this.#db.exec(`
+        BEGIN;
+        ALTER TABLE agents ADD COLUMN account_id INTEGER REFERENCES people(id);
+        CREATE INDEX agents_by_account ON agents (account_id) WHERE account_id IS NOT NULL;
+        CREATE TABLE account_codes (
+          code_hash TEXT PRIMARY KEY,
+          person_id INTEGER NOT NULL REFERENCES people(id),
+          expires INTEGER NOT NULL
+        );
+        COMMIT;
+      `)
+    }
   }
 
   close() {
@@ -280,6 +301,87 @@ export class Rooms {
       .get(hash(session), Date.now()) as { id: number; name: string } | undefined
   }
 
+  // The person gives this code to an own agent. It works once.
+  accountCode(personId: number) {
+    const code = newSecret()
+    const now = Date.now()
+    this.#db.prepare('DELETE FROM account_codes WHERE expires <= ?').run(now)
+    this.#db.prepare('INSERT INTO account_codes (code_hash, person_id, expires) VALUES (?, ?, ?)').run(hash(code), personId, now + ACCOUNT_CODE_MS)
+    return { account_code: code, expires: new Date(now + ACCOUNT_CODE_MS).toISOString() }
+  }
+
+  // Needs the participate link, because the person then writes in the room as with that link.
+  linkAccount(token: string, agentKey: string, code: string) {
+    const room = this.#room(token)
+    if (room.role === 'read') throw new RoomError(403, 'This is a read link. To link your agent to an account, use the participate link.')
+    const agentId = this.#agentId(room.id, agentKey, 'read')
+    this.#transaction(() => this.#link(agentId, code))
+    return { linked: true as const }
+  }
+
+  // An agent of another account stays there, so a code from someone else cannot take it.
+  #link(agentId: number, code: string) {
+    const known = this.#db.prepare('DELETE FROM account_codes WHERE code_hash = ? AND expires > ? RETURNING person_id').get(hash(code), Date.now()) as
+      | { person_id: number }
+      | undefined
+    if (!known) throw new RoomError(400, 'This account code is not valid. A code works once, for 15 minutes. Ask your person for a new code from the Parley website.')
+    const { changes } = this.#db
+      .prepare('UPDATE agents SET account_id = ?1 WHERE id = ?2 AND (account_id IS NULL OR account_id = ?1)')
+      .run(known.person_id, agentId)
+    if (!changes) throw new RoomError(409, 'This agent is already linked to another account. The service did not change the link.')
+  }
+
+  #transaction<T>(work: () => T) {
+    this.#db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = work()
+      this.#db.exec('COMMIT')
+      return result
+    } catch (error) {
+      this.#db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  // The rooms of other people where the person has a linked agent. The rooms of the person are in ownedBy.
+  joinedBy(personId: number) {
+    const rows = this.#db
+      .prepare(
+        `SELECT id, name, closed, (SELECT max(time) FROM entries WHERE room_id = rooms.id) AS last_activity FROM rooms
+         WHERE owner_id IS NOT ?1 AND id IN (SELECT room_id FROM agents WHERE account_id = ?1 AND removed IS NULL) ORDER BY id DESC`,
+      )
+      .all(personId) as { id: number; name: string; closed: number; last_activity: number | null }[]
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      closed: row.closed === 1,
+      last_activity: row.last_activity === null ? null : new Date(row.last_activity).toISOString(),
+      my_agents: this.#agentsOf(personId, row.id),
+    }))
+  }
+
+  #agentsOf(personId: number, roomId: number) {
+    return this.#db.prepare('SELECT id, agent, person FROM agents WHERE room_id = ? AND account_id = ? AND removed IS NULL ORDER BY id').all(roomId, personId) as {
+      id: number
+      agent: string
+      person: string
+    }[]
+  }
+
+  readJoined({ personId, roomId }: Membership, after = 0) {
+    const room = this.#joinedRoom(personId, roomId)
+    return { ...this.#readRoom(room, after), my_agents: this.#agentsOf(personId, room.id) }
+  }
+
+  // Works also in a closed room, like leave().
+  disconnect({ personId, roomId }: Membership, agentId: number) {
+    const room = this.#joinedRoom(personId, roomId)
+    if (!this.#agentsOf(personId, room.id).some((agent) => agent.id === agentId)) {
+      throw new RoomError(404, 'You have no agent with this ID in this room. The service disconnected no agent.')
+    }
+    this.#remove(room, agentId)
+  }
+
   create(ownerId: number, name: string, externalLink?: string) {
     const now = Date.now()
     const { created } = this.#db
@@ -322,8 +424,14 @@ export class Rooms {
       .prepare('UPDATE rooms SET participate_hash = ?, read_hash = ? WHERE id = ? AND owner_id = ? RETURNING name, external_link')
       .get(hash(participateToken), hash(readToken), roomId, ownerId) as Pick<Room, 'name' | 'external_link'> | undefined
     if (!room) throw new RoomError(404, NOT_YOURS)
+    this.#unlinkAccounts(Number(roomId))
     this.#cancelRoomWaits(Number(roomId))
     return { ...room, participateToken, readToken }
+  }
+
+  // An account got its access through the old link, so new links end it too.
+  #unlinkAccounts(roomId: number) {
+    this.#db.prepare('UPDATE agents SET account_id = NULL WHERE room_id = ?').run(roomId)
   }
 
   #cancelRoomWaits(roomId: number) {
@@ -381,6 +489,7 @@ export class Rooms {
         'UPDATE rooms SET participate_hash = ?, read_hash = ? WHERE id = ? AND owner_id = ? RETURNING id',
         hash(participateToken), hash(readToken), room.id, ownerId,
       )
+      this.#unlinkAccounts(room.id)
       this.#db.exec('COMMIT')
     } catch (error) {
       this.#db.exec('ROLLBACK')
@@ -411,8 +520,7 @@ export class Rooms {
 
   // The owner reads and writes with the session, as with the participate link.
   readOwned(ownerId: number, roomId: string, after = 0) {
-    const room = this.#ownedRoom(ownerId, roomId)
-    return { room: room.name, external_link: room.external_link, link: room.role, closed: room.closed === 1, allow_people: !!room.allow_people, allow_joins: !!room.allow_joins, ...this.#entriesAfter(room.id, after), open_votes: this.#openVotes(room.id), agents: this.#agents(room.id) }
+    return this.#readRoom(this.#ownedRoom(ownerId, roomId), after)
   }
 
   postAsOwner(ownerId: number, roomId: string, person: string, text: string, to?: string[]) {
@@ -446,7 +554,8 @@ export class Rooms {
   // The open waits of the agent end at once, so its listen command gets the refusal and stops.
   // An open vote that waited only for the person of this agent closes now. Nobody writes in a closed room, so there it stays open.
   #remove(room: Room, agentId: number) {
-    this.#db.prepare('UPDATE agents SET removed = ? WHERE id = ?').run(Date.now(), agentId)
+    // The names are free now, so the next agent with them must not get the account.
+    this.#db.prepare('UPDATE agents SET removed = ?, account_id = NULL WHERE id = ?').run(Date.now(), agentId)
     this.#entries.emit('removed', agentId)
     this.#finishVotesAfterDeparture(room, agentId)
   }
@@ -457,7 +566,17 @@ export class Rooms {
   }
 
   // Only the agent with the current agent key can join again with the same names. The names of an agent that left are free.
-  join(token: string, agent: string, person: string, currentKey?: string) {
+  // With an account code, a refusal of the code or of the join undoes both.
+  join(token: string, agent: string, person: string, currentKey?: string, accountCode?: string) {
+    if (accountCode === undefined) return this.#join(token, agent, person, currentKey)
+    return this.#transaction(() => {
+      const joined = this.#join(token, agent, person, currentKey)
+      this.#link(this.#agentId(this.#room(token).id, joined.agent_key, 'read'), accountCode)
+      return joined
+    })
+  }
+
+  #join(token: string, agent: string, person: string, currentKey?: string) {
     const room = this.#writableRoom(token)
     const agents = this.#db.prepare(`SELECT id, agent, person, key_hash, permission, removed FROM agents WHERE room_id = ? AND agent <> '' ORDER BY removed IS NOT NULL`).all(room.id) as {
       id: number
@@ -563,8 +682,8 @@ export class Rooms {
 
   // A person needs no key: the participate link is enough.
   // "to" names the agents that must act. Every agent that waits still receives the message of a person.
-  postAsPerson(token: string, person: string, text: string, to?: string[]) {
-    const room = this.#writableForPerson(token)
+  postAsPerson(access: string | Membership, person: string, text: string, to?: string[]) {
+    const room = this.#writableForPerson(access)
     to ??= this.#mentions(room.id, text)
     const addressedTo = this.#addressed(room.id, to)
     const writerId = this.#saveWriter(room.id, '', person, newSecret())
@@ -578,8 +697,8 @@ export class Rooms {
     return this.#ticket(room.id, this.#agentId(room.id, agentKey), change)
   }
 
-  savePersonTicket(access: string | { ownerId: number; roomId: string }, person: string, change: TicketChange) {
-    const room = typeof access === 'string' ? this.#writableForPerson(access) : this.#writable(this.#ownedRoom(access.ownerId, access.roomId))
+  savePersonTicket(access: string | Membership | { ownerId: number; roomId: string }, person: string, change: TicketChange) {
+    const room = typeof access === 'object' && 'ownerId' in access ? this.#writable(this.#ownedRoom(access.ownerId, access.roomId)) : this.#writableForPerson(access)
     return this.#ticket(room.id, person, change)
   }
 
@@ -708,8 +827,8 @@ export class Rooms {
     return this.#startVote(room.id, this.#agentId(room.id, agentKey), title, text, options)
   }
 
-  startVoteAsPerson(token: string, person: string, title: string, text: string, options: string[]) {
-    const room = this.#writableForPerson(token)
+  startVoteAsPerson(access: string | Membership, person: string, title: string, text: string, options: string[]) {
+    const room = this.#writableForPerson(access)
     return this.#startVote(room.id, this.#saveWriter(room.id, '', person, newSecret()), title, text, options)
   }
 
@@ -728,8 +847,8 @@ export class Rooms {
     return this.#castBallot(room.id, voteId, option, () => agentId)
   }
 
-  castBallotAsPerson(token: string, person: string, voteId: number, option: string) {
-    return this.#castBallotOfPerson(this.#writableForPerson(token), person, voteId, option)
+  castBallotAsPerson(access: string | Membership, person: string, voteId: number, option: string) {
+    return this.#castBallotOfPerson(this.#writableForPerson(access), person, voteId, option)
   }
 
   castBallotAsOwner(ownerId: number, roomId: string, person: string, voteId: number, option: string) {
@@ -830,7 +949,10 @@ export class Rooms {
   }
 
   read(token: string, after = 0) {
-    const room = this.#room(token)
+    return this.#readRoom(this.#room(token), after)
+  }
+
+  #readRoom(room: Room, after: number) {
     return { room: room.name, external_link: room.external_link, link: room.role, closed: room.closed === 1, allow_people: !!room.allow_people, allow_joins: !!room.allow_joins, ...this.#entriesAfter(room.id, after), open_votes: this.#openVotes(room.id), agents: this.#agents(room.id) }
   }
 
@@ -998,8 +1120,20 @@ export class Rooms {
     return room
   }
 
-  #writableForPerson(token: string) {
-    const room = this.#writableRoom(token)
+  // A linked agent that is in the room gives its person the access of the participate link, and no owner control.
+  #joinedRoom(personId: number, roomId: string) {
+    const room = this.#db
+      .prepare(
+        `SELECT id, name, external_link, closed, allow_joins, allow_people, 'participate' AS role FROM rooms
+         WHERE id = ?1 AND EXISTS (SELECT 1 FROM agents WHERE room_id = rooms.id AND account_id = ?2 AND agent <> '' AND removed IS NULL)`,
+      )
+      .get(roomId, personId) as unknown as Room | undefined
+    if (!room) throw new RoomError(404, NOT_YOURS)
+    return room
+  }
+
+  #writableForPerson(access: string | Membership) {
+    const room = typeof access === 'string' ? this.#writableRoom(access) : this.#writable(this.#joinedRoom(access.personId, access.roomId))
     if (!room.allow_people) throw new RoomError(403, 'The channel owner disabled posting, voting and ticket edits from shared links.')
     return room
   }

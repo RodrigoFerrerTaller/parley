@@ -167,6 +167,17 @@
       <p id="rooms-error" class="error" role="alert"></p>
       <p id="no-rooms" class="muted">You have no rooms yet.</p>
       <ul id="rooms" class="rooms"></ul>
+      <div id="joined-rooms">
+        <h2>Rooms with my agents</h2>
+        <p id="no-joined" class="muted">A room of another person shows here after you link your agent in that room to your account.</p>
+        <ul id="joined" class="rooms"></ul>
+        <button type="button" id="link-agent" class="secondary">Link an agent</button>
+        <div id="link-code" hidden>
+          <p>Paste this in the session of your agent. Do not send it to anyone else: it gives access through your account.</p>
+          <div class="copy"><pre id="link-prompt"></pre><button type="button" class="secondary" data-copy="link-prompt">Copy</button></div>
+          <p class="error" role="status"></p>
+        </div>
+      </div>
       <div id="confirm" hidden>
         <p id="question" class="warning" role="alert"></p>
         <button type="button" id="replace">Replace links</button>

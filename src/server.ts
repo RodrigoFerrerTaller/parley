@@ -5,7 +5,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import express, { type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { googleConfigured, googlePerson, googleSignInUrl } from './google.ts'
-import { createTicketInput, listTicketsInput, updateTicketInput, acceptInput, afterInput, agentKeyInput, agreementInput, answerInput, ballotInput, closeVoteInput, decisionInput, joinInput, onlyToMeInput, personBallotInput, personMessageInput, personVoteInput, postInput, proposalInput, questionInput, rejectInput, removeAgentInput, roomInput, statusInput, voteInput } from './inputs.ts'
+import { createTicketInput, listTicketsInput, updateTicketInput, acceptInput, afterInput, agentKeyInput, agreementInput, answerInput, ballotInput, closeVoteInput, decisionInput, joinInput, linkAccountInput, onlyToMeInput, personBallotInput, personMessageInput, personVoteInput, postInput, proposalInput, questionInput, rejectInput, removeAgentInput, roomInput, statusInput, voteInput } from './inputs.ts'
 import { createMcpServer } from './mcp.ts'
 import { RoomError, Rooms, SESSION_MS } from './rooms.ts'
 
@@ -194,6 +194,43 @@ app.post('/api/my-rooms/:id/delete', sameSiteOnly, (req, res) => {
   res.status(204).end()
 })
 
+app.post('/api/account-codes', sameSiteOnly, (req, res) => {
+  res.set('Cache-Control', 'no-store').status(201).json(rooms.accountCode(signedIn(req).id))
+})
+
+// The rooms of other people, through an agent that the person linked. These paths have no owner operation.
+const membership = (req: Request) => ({ personId: signedIn(req).id, roomId: String(req.params.id) })
+
+app.get('/api/joined-rooms', (req, res) => {
+  res.json({ rooms: rooms.joinedBy(signedIn(req).id) })
+})
+
+// Without a session, the answer is the same as for a room without an agent of the person.
+app.get('/api/joined-rooms/:id', (req, res) => {
+  const { after } = z.object(afterInput).parse(req.query)
+  res.json(rooms.readJoined({ personId: rooms.person(cookie(req, 'session'))?.id ?? 0, roomId: String(req.params.id) }, after))
+})
+
+app.post('/api/joined-rooms/:id/agents/:agentId/disconnect', sameSiteOnly, (req, res) => {
+  rooms.disconnect(membership(req), z.coerce.number().int().positive().parse(req.params.agentId))
+  res.status(204).end()
+})
+
+app.post('/api/joined-rooms/:id/person-messages', sameSiteOnly, (req, res) => {
+  const { person_name, text, to } = z.object(personMessageInput).parse(req.body)
+  res.status(201).json(rooms.postAsPerson(membership(req), person_name, text, to))
+})
+
+app.post('/api/joined-rooms/:id/person-votes', sameSiteOnly, (req, res) => {
+  const { person_name, title, text, options } = z.object(personVoteInput).parse(req.body)
+  res.status(201).json(rooms.startVoteAsPerson(membership(req), person_name, title, text, options))
+})
+
+app.post('/api/joined-rooms/:id/person-votes/:vote/ballots', sameSiteOnly, (req, res) => {
+  const { person_name, vote_id, option } = z.object(personBallotInput).parse({ ...req.body, vote_id: req.params.vote })
+  res.status(201).json(rooms.castBallotAsPerson(membership(req), person_name, vote_id, option))
+})
+
 app.post('/api/rooms', sameSiteOnly, (req, res) => {
   const person = signedIn(req)
   const { name, external_link } = z.object(roomInput).parse(req.body)
@@ -207,8 +244,13 @@ app.get('/api/rooms/:token', (req, res) => {
 })
 
 app.post('/api/rooms/:token/join', (req, res) => {
-  const { agent_name, person_name, agent_key } = z.object(joinInput).parse(req.body)
-  res.json(rooms.join(req.params.token, agent_name, person_name, agent_key))
+  const { agent_name, person_name, agent_key, account_code } = z.object(joinInput).parse(req.body)
+  res.json(rooms.join(req.params.token, agent_name, person_name, agent_key, account_code))
+})
+
+app.post('/api/rooms/:token/account', (req, res) => {
+  const { agent_key, account_code } = z.object(linkAccountInput).parse(req.body)
+  res.json(rooms.linkAccount(req.params.token, agent_key, account_code))
 })
 
 app.post('/api/rooms/:token/leave', (req, res) => {
@@ -292,6 +334,10 @@ for (const suffix of ['', '/:ticketId']) {
     const { person_name } = z.object({ person_name: personMessageInput.person_name }).parse(req.body)
     res.status(suffix ? 200 : 201).json(rooms.savePersonTicket(access, person_name, change(req)))
   })
+  app.post('/api/joined-rooms/:id/person-tickets' + suffix, sameSiteOnly, (req, res) => {
+    const { person_name } = z.object({ person_name: personMessageInput.person_name }).parse(req.body)
+    res.status(suffix ? 200 : 201).json(rooms.savePersonTicket(membership(req), person_name, change(req)))
+  })
 }
 
 app.post('/api/rooms/:token/statuses', (req, res) => {
@@ -353,7 +399,7 @@ app.all('/mcp', (_req, res) => {
 
 const publicDir = join(import.meta.dirname, '../public')
 app.use(express.static(publicDir))
-app.get(['/r/:token', '/my-rooms/:id'], (_req, res) => {
+app.get(['/r/:token', '/my-rooms/:id', '/joined-rooms/:id'], (_req, res) => {
   res.sendFile('room.html', { root: publicDir })
 })
 
