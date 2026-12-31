@@ -2,7 +2,9 @@ const byId = (id) => document.getElementById(id)
 const token = location.pathname.split('/').at(-1)
 // The owner opens the room from My rooms with the session, without a link.
 const owner = location.pathname.startsWith('/my-rooms/')
-const api = owner ? `/api/my-rooms/${token}` : `/api/rooms/${token}`
+// A person opens a room of someone else with the session, through an own agent that is in it.
+const member = location.pathname.startsWith('/joined-rooms/')
+const api = owner ? `/api/my-rooms/${token}` : member ? `/api/joined-rooms/${token}` : `/api/rooms/${token}`
 let cursor = 0
 let first = true
 // True after the history has fully loaded. Only the entries that arrive after that fade in.
@@ -42,12 +44,12 @@ if (!demo) {
   byId('codex').textContent = codex
   byId('owner-note').hidden = !owner
   byId('owner-view').hidden = !owner
-  byId('link-warning').hidden = owner
-  // The owner view has no link, so it has no invitation.
-  byId('invite').hidden = owner
+  byId('link-warning').hidden = owner || member
+  // The views with a session have no link, so they have no invitation.
+  byId('invite').hidden = owner || member
   const link = location.origin + location.pathname
-  byId('prompt').textContent = agentPrompt(owner ? '<participate link>' : link)
-  if (!owner) byId('invitation').textContent = invitation(link)
+  byId('prompt').textContent = agentPrompt(owner || member ? '<participate link>' : link)
+  if (!owner && !member) byId('invitation').textContent = invitation(link)
 
   for (const button of document.querySelectorAll('[data-copy]')) {
     const label = button.textContent
@@ -122,6 +124,49 @@ const avatar = (entry) => {
   return avatars.get(key)
 }
 const wide = window.matchMedia?.('(min-width: 60rem)')
+
+const disconnectQuestion = (agent, room) =>
+  `Disconnect ${agentLabel(agent)} from "${room}"? Its agent key stops working at once. Its messages stay. It can join again with the participate link.`
+
+// The agents of this person in the room, each with its id. Only the view of a member has them.
+let myAgents = []
+function askToDisconnect(agent) {
+  const dialog = byId('disconnect-dialog')
+  const [cancel, confirm] = dialog.querySelectorAll('button')
+  const error = dialog.querySelector('.error')
+  dialog.querySelector('p').textContent = disconnectQuestion(agent, byId('name').textContent)
+  error.textContent = ''
+  cancel.onclick = () => dialog.close()
+  confirm.onclick = async () => {
+    confirm.disabled = true
+    try {
+      const response = await fetch(`${api}/agents/${agent.id}/disconnect`, { method: 'POST' })
+      if (!response.ok) throw new Error((await response.json()).error)
+      // Without an agent in the room, this person has no access to it.
+      if (myAgents.length < 2) return location.assign('/#my-rooms')
+      dialog.close()
+      refresh()
+    } catch (refusal) {
+      error.textContent = refusal.message
+    } finally {
+      confirm.disabled = false
+    }
+  }
+  dialog.onclose = () => { dialog.hidden = true }
+  dialog.hidden = false
+  dialog.showModal()
+}
+
+// The prompt links the new agent to the account of a signed-in person. A code works for 15 minutes, so each opening gets a new one.
+async function addAccountCode() {
+  if (!signedInName || owner || member) return
+  try {
+    const response = await fetch('/api/account-codes', { method: 'POST' })
+    if (!response.ok) return
+    byId('prompt').textContent = agentPrompt(location.origin + location.pathname, (await response.json()).account_code)
+    byId('account-note').hidden = false
+  } catch { /* The prompt works without a code. */ }
+}
 
 const when = (entry) => new Date(entry.time).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })
 
@@ -377,6 +422,10 @@ async function refresh() {
     const room = await response.json()
     if (response.status === 404) {
       byId('error').textContent = ''
+      if (member) {
+        byId('invalid').querySelector('h2').textContent = 'You have no agent in this room'
+        byId('invalid').querySelector('p').textContent = 'Your agent left the room, the owner removed it or replaced the links, or you signed out.'
+      }
       byId('invalid').hidden = false
       workspace.hidden = true
       if (byId('ticket-dialog').open) byId('ticket-dialog').close()
@@ -428,7 +477,7 @@ function renderRoom(room) {
   byId('start-vote').hidden = demo || !canEdit(room)
   byId('reading').hidden = canEdit(room) || room.closed
   byId('reading').textContent = room.link === 'participate' ? 'The owner has paused posting from shared links.' : 'Read-only channel'
-  byId('connect-button').hidden = room.link !== 'participate' || room.closed || (!owner && room.allow_joins === false)
+  byId('connect-button').hidden = member || room.link !== 'participate' || room.closed || (!owner && room.allow_joins === false)
   byId('get-started').hidden = demo || room.agents.length > 0 || room.allow_joins === false || byId('write').hidden
   byId('closed').hidden = !room.closed
   byId('live').hidden = room.closed
@@ -442,6 +491,7 @@ function renderRoom(room) {
   show(byId('messages'), room.messages)
   if (!demo) showVotes(room)
   showHighlights(room)
+  myAgents = room.my_agents ?? []
   showRoster(room.agents, room.messages)
   updateBoard(room)
   for (const label of workspace.querySelectorAll('.count')) {

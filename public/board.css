@@ -118,5 +118,6 @@
 #board-help code { font-size: .93em; color: var(--accent); }
 
 @media (prefers-color-scheme: dark) {
-  #ticket-form select, #board-filter { background-image: url('art/down-dark.svg'); }
+  :root:not([data-theme=light]) #ticket-form select, :root:not([data-theme=light]) #board-filter { background-image: url('art/down-dark.svg'); }
 }
+:root[data-theme=dark] #ticket-form select, :root[data-theme=dark] #board-filter { background-image: url('art/down-dark.svg'); }

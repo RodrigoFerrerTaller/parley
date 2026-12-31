@@ -228,6 +228,8 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  #welcome::before { opacity: .07; }
-  .terrain { filter: brightness(.45) saturate(.9); }
+  :root:not([data-theme=light]) #welcome::before { opacity: .07; }
+  :root:not([data-theme=light]) .terrain { filter: brightness(.45) saturate(.9); }
 }
+:root[data-theme=dark] #welcome::before { opacity: .07; }
+:root[data-theme=dark] .terrain { filter: brightness(.45) saturate(.9); }

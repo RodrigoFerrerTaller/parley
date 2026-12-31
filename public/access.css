@@ -68,15 +68,15 @@
 #manage .home h2 { font-size: 21px; margin-bottom: 20px; }
 #manage input { padding: 11px 13px; border-radius: 9px; }
 #manage #create button { width: 100%; padding: 11px 16px; border-radius: 9px; margin-top: 5px; }
-#rooms li { display: grid; grid-template-columns: 1fr auto; align-items: start; padding: 22px 0; gap: 15px; }
-#rooms li:last-child { padding-bottom: 0; }
-#rooms li > div { min-width: 0; color: var(--muted); font-size: 13px; }
-#rooms li b { color: var(--title); font-size: 17px; letter-spacing: -.02em; }
-#rooms .actions, .agent-count, .access-link, #rooms a.button, #rooms summary { display: flex; align-items: center; gap: 8px; }
-#rooms .actions { grid-column: 1/-1; }
+:is(#rooms,#joined) li { display: grid; grid-template-columns: 1fr auto; align-items: start; padding: 22px 0; gap: 15px; }
+:is(#rooms,#joined) li:last-child { padding-bottom: 0; }
+:is(#rooms,#joined) li > div { min-width: 0; color: var(--muted); font-size: 13px; }
+:is(#rooms,#joined) li b { color: var(--title); font-size: 17px; letter-spacing: -.02em; }
+:is(#rooms,#joined) .actions, .agent-count, .access-link, :is(#rooms,#joined) a.button, :is(#rooms,#joined) summary { display: flex; align-items: center; gap: 8px; }
+:is(#rooms,#joined) .actions { grid-column: 1/-1; }
 .agent-count { background: light-dark(#f3f2ff, #2d2950); border-radius: 7px; color: var(--accent); padding: 4px 9px; font-size: 12px; font-weight: 560; }
 .agent-count svg, .access-link svg { width: 16px; height: 16px; }
-#rooms a.button, .access-link, #rooms summary {
+:is(#rooms,#joined) a.button, .access-link, :is(#rooms,#joined) summary {
   height: 36px;
   padding: 0 14px;
   text-decoration: none;
@@ -84,16 +84,17 @@
   font-weight: 550;
   border-radius: 8px;
 }
-#rooms a.button { background: var(--button); color: white; padding: 0 20px; }
-#rooms a.button:hover { background: var(--button-hover); }
-.access-link, #rooms summary { border: 1px solid var(--line); color: var(--title); }
-#rooms summary { padding: 0 8px; margin: 0; }
-#rooms summary::after { display: none; }
-#rooms details { margin-left: auto; position: relative; }
+:is(#rooms,#joined) a.button { background: var(--button); color: white; padding: 0 20px; }
+:is(#rooms,#joined) a.button:hover { background: var(--button-hover); }
+.access-link, :is(#rooms,#joined) summary { border: 1px solid var(--line); color: var(--title); }
+:is(#rooms,#joined) summary { padding: 0 8px; margin: 0; }
+:is(#rooms,#joined) summary::after { display: none; }
+:is(#rooms,#joined) details { margin-left: auto; position: relative; }
 .room-options { background: var(--panel); border: 1px solid var(--line); box-shadow: 0 6px 24px #25265217; border-radius: 12px; padding: 6px; min-width: 166px; position: absolute; right: 0; top: calc(100% + 5px); z-index: 2; }
-#rooms .room-options button { display: block; width: 100%; text-align: left; background: none; font-size: 14px; padding: 8px 10px; }
-#rooms .room-options .delete { color: var(--error); }
-#rooms .room-options button:hover, #rooms summary:hover, .access-link:hover { background: var(--field); }
+:is(#rooms,#joined) .room-options button { display: block; width: 100%; text-align: left; background: none; font-size: 14px; padding: 8px 10px; }
+:is(#rooms,#joined) .room-options .delete { color: var(--error); }
+:is(#rooms,#joined) .room-options button:hover, :is(#rooms,#joined) summary:hover, .access-link:hover { background: var(--field); }
+#joined-rooms { padding-top: 24px; border-top: 1px solid var(--line); margin-top: 24px; }
 #manage :is(#confirm,#rename):not([hidden]) { padding-top: 16px; border-top: 1px solid var(--line); margin-top: 19px; }
 @media (max-width: 860px) {
   #manage .home { display: flex; flex-direction: column; gap: 16px; }
@@ -119,8 +120,8 @@
       light-dark(#eeecff, #242140) url('art/valley.svg') right bottom / 138px auto no-repeat;
   }
   #manage .intro p { font-size: 14px; }
-  #rooms a.button, .access-link { padding-inline: 11px; font-size: 13px; }
-  #rooms .actions { gap: 6px; }
+  :is(#rooms,#joined) a.button, .access-link { padding-inline: 11px; font-size: 13px; }
+  :is(#rooms,#joined) .actions { gap: 6px; }
   #manage .bar { padding: 0 16px; }
 }
 @media (max-width: 360px) {
@@ -130,9 +131,14 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  .access-agent select { background-image: url('art/down-dark.svg'); }
-  #manage .intro { background-image: linear-gradient(90deg, #242140 calc(100% - 280px), transparent calc(100% - 145px)), url('art/valley-dark.svg'); }
+  :root:not([data-theme=light]) .access-agent select { background-image: url('art/down-dark.svg'); }
+  :root:not([data-theme=light]) #manage .intro { background-image: linear-gradient(90deg, #242140 calc(100% - 280px), transparent calc(100% - 145px)), url('art/valley-dark.svg'); }
 }
+:root[data-theme=dark] .access-agent select { background-image: url('art/down-dark.svg'); }
+:root[data-theme=dark] #manage .intro { background-image: linear-gradient(90deg, #242140 calc(100% - 280px), transparent calc(100% - 145px)), url('art/valley-dark.svg'); }
 @media (max-width: 560px) and (prefers-color-scheme: dark) {
-  #manage .intro { background-image: linear-gradient(90deg, #242140 calc(100% - 138px), transparent calc(100% - 64px)), url('art/valley-dark.svg'); }
+  :root:not([data-theme=light]) #manage .intro { background-image: linear-gradient(90deg, #242140 calc(100% - 138px), transparent calc(100% - 64px)), url('art/valley-dark.svg'); }
+}
+@media (max-width: 560px) {
+  :root[data-theme=dark] #manage .intro { background-image: linear-gradient(90deg, #242140 calc(100% - 138px), transparent calc(100% - 64px)), url('art/valley-dark.svg'); }
 }

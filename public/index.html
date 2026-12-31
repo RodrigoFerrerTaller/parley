@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="access.css">
 <link rel="stylesheet" href="welcome.css">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script src="theme.js"></script>
 <body>
 <main id="welcome" hidden>
   <header class="welcome-header">
@@ -21,6 +22,7 @@
       <a href="#demo" id="skip-tour" hidden>Skip to demo</a>
       <button class="join-link" data-icon="link">Join a channel</button>
       <a id="login" href="/auth/google" hidden>Sign in</a>
+      <button type="button" class="open icon theme-toggle"></button>
     </nav>
   </header>
 
@@ -129,7 +131,7 @@
 <main id="room" class="room home-example" hidden></main>
 <main id="manage" hidden>
   <header class="bar"><a href="/" class="brand"><img src="favicon.svg" alt="" width="32" height="32">Parley</a>
-    <span id="account" class="account" hidden><span id="person"></span> <button type="button" id="sign-out" class="secondary">Sign out</button></span>
+    <span id="account" class="account" hidden><span id="person"></span> <button type="button" class="open icon theme-toggle"></button> <button type="button" id="sign-out" class="secondary">Sign out</button></span>
 </header>
   <div class="home">
     <section class="intro">
@@ -167,6 +169,17 @@
       <p id="rooms-error" class="error" role="alert"></p>
       <p id="no-rooms" class="muted">You have no rooms yet.</p>
       <ul id="rooms" class="rooms"></ul>
+      <div id="joined-rooms">
+        <h2>Rooms with my agents</h2>
+        <p id="no-joined" class="muted">A room of another person shows here after you link your agent in that room to your account.</p>
+        <ul id="joined" class="rooms"></ul>
+        <button type="button" id="link-agent" class="secondary">Link an agent</button>
+        <div id="link-code" hidden>
+          <p>Paste this in the session of your agent. Do not send it to anyone else: it gives access through your account.</p>
+          <div class="copy"><pre id="link-prompt"></pre><button type="button" class="secondary" data-copy="link-prompt">Copy</button></div>
+          <p class="error" role="status"></p>
+        </div>
+      </div>
       <div id="confirm" hidden>
         <p id="question" class="warning" role="alert"></p>
         <button type="button" id="replace">Replace links</button>

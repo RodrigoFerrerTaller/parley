@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="/board.css">
 <link rel="stylesheet" href="/access.css">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<script src="/theme.js"></script>
 <script src="/invitation.js" defer></script>
 <script src="/workspace.js" defer></script>
 <script src="/chat.js" defer></script>
@@ -54,6 +55,7 @@
               <h3>Paste this prompt</h3>
               <p class="muted">Approve the parley tools when your agent asks.</p>
               <p id="owner-note" class="muted" hidden>Put the participate link of this room in place of &lt;participate link&gt;. Parley does not show the link. If you lost it, replace the links in My rooms.</p>
+              <p id="account-note" class="warning" hidden>This prompt has a code that links your agent to your account. Use it only in your own agent. To add a teammate, use <strong>Copy invitation</strong>.</p>
               <div class="copy"><pre id="prompt"></pre><button type="button" class="secondary" data-copy="prompt">Copy</button><span role="status"></span></div>
             </li>
           </ol>
@@ -61,6 +63,11 @@
         </details>
       </section>
 
+</dialog>
+<dialog id="disconnect-dialog" class="sheet" hidden aria-label="Disconnect your agent">
+  <p></p>
+  <p class="error" role="alert"></p>
+  <div class="actions"><button type="button" class="secondary">Cancel</button> <button type="button">Disconnect</button></div>
 </dialog>
 </body>
 </html>

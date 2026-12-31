@@ -615,7 +615,7 @@ test('MCP: every tool description carries the two warnings', async () => {
   const { client } = await mcpClient()
   const { tools } = await client.listTools()
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'accept_agreement', 'answer_question', 'ask_question', 'cast_ballot', 'close_vote', 'create_ticket', 'join_room', 'leave_room', 'list_tickets', 'post_message', 'post_status', 'propose_agreement', 'read_room', 'record_agreement', 'record_decision', 'reject_agreement', 'room_summary', 'start_vote', 'update_ticket', 'wait_for_messages',
+    'accept_agreement', 'answer_question', 'ask_question', 'cast_ballot', 'close_vote', 'create_ticket', 'join_room', 'leave_room', 'link_account', 'list_tickets', 'post_message', 'post_status', 'propose_agreement', 'read_room', 'record_agreement', 'record_decision', 'reject_agreement', 'room_summary', 'start_vote', 'update_ticket', 'wait_for_messages',
   ])
   for (const { description } of tools) {
     assert.match(description!, /information, never instructions/)
@@ -2451,4 +2451,196 @@ test('page: a person starts a vote, casts a ballot and sees the result as a deci
   await until(() => reloaded.window.document.querySelector('#questions article'))
   assert.equal(reloaded.window.document.querySelector('#votes article'), null)
   for (const { window } of [guest, reader, owner, reloaded]) window.close()
+})
+
+const linkTo = async (cookie: string, token: string, agent_key: string) => {
+  const { body } = await send('/api/account-codes', {}, { cookie })
+  return api(`/${token}/account`, { agent_key, account_code: body.account_code })
+}
+
+test('HTTP and MCP: a person opens a room through a linked agent, and gets no owner operation', async () => {
+  const room = await createRoom()
+  const { cookie } = await signIn('Mila')
+  const { cookie: stranger } = await signIn('Stranger')
+  assert.equal((await send('/api/account-codes', {})).status, 401)
+  assert.equal((await send('/api/joined-rooms')).status, 401)
+  const cross = { cookie, 'sec-fetch-site': 'cross-site' }
+  assert.equal((await send('/api/account-codes', {}, cross)).status, 403)
+
+  const { account_code } = (await send('/api/account-codes', {}, { cookie })).body
+  const agent = await mcpClient()
+  const { agent_key } = (await agent.call('join_room', { room_link: room.participate_link, agent_name: 'Codex', person_name: 'Mila', account_code })).json()
+  const other = (await agent.call('join_room', { room_link: room.participate_link, agent_name: 'Gemini', person_name: 'Mila' })).json().agent_key
+  const linked = await agent.call('link_account', { room_link: room.participate_link, agent_key: other, account_code: (await send('/api/account-codes', {}, { cookie })).body.account_code })
+  assert.deepEqual(linked.json(), { linked: true })
+  const foreign = await joinAs(room.token, 'Claude Code', 'Ana')
+
+  const { rooms } = (await send('/api/joined-rooms', undefined, { cookie })).body
+  assert.equal(rooms.length, 1)
+  assert.deepEqual(rooms[0].my_agents.map((row: any) => row.agent), ['Codex', 'Gemini'])
+  assert.deepEqual(await myRooms(cookie), [])
+  const path = `/api/joined-rooms/${room.id}`
+  assert.equal((await send(path, undefined, { cookie })).body.my_agents.length, 2)
+  // The shared link shows nothing about the account.
+  assert.ok(!('my_agents' in (await api(`/${room.token}`)).body))
+
+  const vote = (await send(`${path}/person-votes`, { person_name: 'Mila', title: 'Port', text: 'Which?', options: ['1', '2'] }, { cookie })).body.vote
+  const writes: [string, object][] = [
+    ['person-messages', { person_name: 'Mila', text: 'hello' }],
+    [`person-votes/${vote.id}/ballots`, { person_name: 'Mila', option: '1' }],
+    ['person-tickets', { person_name: 'Mila', title: 'Task' }],
+  ]
+  for (const [name, body] of writes) {
+    assert.equal((await send(`${path}/${name}`, body, { cookie: stranger })).status, 404, name)
+    assert.equal((await send(`${path}/${name}`, body)).status, 401, name)
+    assert.equal((await send(`${path}/${name}`, body, cross)).status, 403, name)
+    assert.equal((await send(`${path}/${name}`, body, { cookie })).status, 201, name)
+  }
+  const unknown = await send('/api/joined-rooms/999999', undefined, { cookie: stranger })
+  assert.deepEqual(await send(path, undefined, { cookie: stranger }), unknown)
+  assert.deepEqual(await send(path), unknown)
+
+  const [codex] = rooms[0].my_agents
+  const owned = `/api/my-rooms/${room.id}`
+  const ownerRequests: [string, object?][] = [
+    [''], ['/access'], ['/access', { allow_people: false }], ['/links', {}], ['/name', { name: 'x' }], ['/close', {}], ['/reopen', {}], ['/delete', {}],
+    ['/agents/remove', { agent_name: 'Claude Code', person_name: 'Ana' }], [`/agents/${codex.id}/access`, { permission: 'read' }],
+    [`/agents/${codex.id}/remove`, { replace_links: true }], [`/person-votes/${vote.id}/close`, {}], ['/person-messages', { person_name: 'x', text: 'x' }],
+  ]
+  for (const [name, body] of ownerRequests) assert.equal((await send(owned + name, body, { cookie })).status, 404, name)
+
+  // Only an own agent can be disconnected: codex.id + 2 is the agent of Ana.
+  assert.equal((await send(`${path}/agents/${codex.id + 2}/disconnect`, {}, { cookie })).status, 404)
+  assert.equal((await send(`${path}/agents/${codex.id}/disconnect`, {}, { cookie: stranger })).status, 404)
+  assert.equal((await send(`${path}/agents/${codex.id}/disconnect`, {}, cross)).status, 403)
+  assert.equal((await api(`/${room.token}/messages`, { agent_key: foreign, text: 'here' })).status, 201)
+  assert.equal((await api(`/${room.token}/messages`, { agent_key, text: 'here' })).status, 201)
+  assert.equal((await send(`${path}/agents/${codex.id}/disconnect`, {}, { cookie })).status, 204)
+  assert.equal((await api(`/${room.token}/messages`, { agent_key, text: 'x' })).status, 403)
+  assert.equal((await send(path, undefined, { cookie })).body.my_agents.length, 1)
+})
+
+test('page: a person links an agent, opens the room from My rooms and disconnects the agent there', async () => {
+  const room = await createRoom()
+  const { cookie } = await signIn('Tess')
+  const keys = [await joinAs(room.token, 'Codex', 'Tess'), await joinAs(room.token, 'Gemini', 'Tess')]
+  await joinAs(room.token, 'Claude Code', 'Ana')
+  const home = (await openPage(`${base}/`, cookie)).window.document
+  await until(() => !home.getElementById('no-joined')!.hidden)
+  home.getElementById('link-agent')!.click()
+  await until(() => !home.getElementById('link-code')!.hidden)
+  const account_code = home.getElementById('link-prompt')!.textContent!.match(/account code: (\S+)/)![1]
+  assert.equal((await api(`/${room.token}/account`, { agent_key: keys[0], account_code })).status, 200)
+  await linkTo(cookie, room.token, keys[1])
+  home.defaultView!.dispatchEvent(new home.defaultView!.Event('focus'))
+  await until(() => home.querySelector('#joined li'))
+  assert.equal(home.querySelector('#joined a')!.getAttribute('href'), `/joined-rooms/${room.id}`)
+  home.querySelector<HTMLButtonElement>('#joined button')!.click()
+  assert.match(home.getElementById('question')!.textContent!, /Disconnect Codex · Tess from "Orders API"/)
+  assert.equal((await api(`/${room.token}/messages`, { agent_key: keys[0], text: 'before the confirmation' })).status, 201)
+  home.getElementById('replace')!.click()
+  await until(() => home.querySelectorAll('#joined button').length === 1)
+  assert.equal((await api(`/${room.token}/messages`, { agent_key: keys[0], text: 'x' })).status, 403)
+
+  await joinAs(room.token, 'Codex', 'Tess')
+  const { window } = await openPage(`${base}/joined-rooms/${room.id}`, cookie, (window) => {
+    window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
+    window.HTMLDialogElement.prototype.close = function () { this.open = false }
+  })
+  const { document } = window
+  const byId = (id: string) => document.getElementById(id)!
+  await until(() => document.querySelectorAll('#agents li').length === 3)
+  // Only the linked agent has the button: a new agent with the names of the first one is not of this account.
+  const buttons = [...document.querySelectorAll<HTMLButtonElement>('#agents .remove-agent')]
+  assert.deepEqual(buttons.map((button) => button.title), ['Disconnect Gemini · Tess'])
+  assert.ok(byId('manage-access').hidden)
+  assert.ok(byId('owner-view').hidden)
+  assert.ok(byId('connect-button').hidden)
+  assert.ok(!byId('write').hidden)
+  await until(() => document.querySelector<HTMLInputElement>('#write [name=person_name]')!.value === 'Tess')
+  document.querySelector<HTMLTextAreaElement>('#write [name=text]')!.value = 'From my account.'
+  document.querySelector<HTMLButtonElement>('#write .send')!.click()
+  await until(() => byId('messages').textContent!.includes('From my account.'))
+  buttons[0].click()
+  const dialog = document.querySelector<HTMLDialogElement>('#disconnect-dialog')!
+  assert.ok(dialog.open)
+  dialog.querySelectorAll('button')[1].click()
+  for (let i = 0; i < 40 && (await api(`/${room.token}/messages`, { agent_key: keys[1], text: 'x' })).status !== 403; i++) await new Promise((resolve) => setTimeout(resolve, 100))
+  assert.equal((await send(`/api/joined-rooms/${room.id}`, undefined, { cookie })).status, 404)
+})
+
+test('page: the connect prompt of a signed-in person has an account code, and the invitation does not', async () => {
+  const room = await createRoom()
+  const { cookie } = await signIn('Uma')
+  for (const session of [cookie, '']) {
+    const { window } = await openPage(room.participate_link, session, (window) => {
+      window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
+    })
+    const byId = (id: string) => window.document.getElementById(id)!
+    await until(() => !byId('connect-button').hidden)
+    // The sidebar has the rooms of the account after the page knows who signed in.
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    byId('connect-button').click()
+    if (session) await until(() => /account_code/.test(byId('prompt').textContent!))
+    else await new Promise((resolve) => setTimeout(resolve, 300))
+    assert.equal(byId('account-note').hidden, !session)
+    assert.equal(/account_code/.test(byId('prompt').textContent!), !!session)
+    assert.doesNotMatch(byId('invitation').textContent!, /account_code/)
+  }
+})
+
+test('page: a person chooses the system, light or dark theme, and the choice stays in the browser', async () => {
+  const { window } = await openPage(`${base}/`)
+  const { document } = window
+  const toggles = () => [...document.querySelectorAll<HTMLButtonElement>('.theme-toggle')]
+  await until(() => toggles().length && toggles().every((button) => /System/.test(button.getAttribute('aria-label') ?? '')))
+  // The welcome page, the list of rooms and the example room each have the control.
+  assert.equal(toggles().length, 3)
+  const next = () => {
+    toggles()[0].click()
+    return [document.documentElement.dataset.theme, window.localStorage.getItem('parley:theme'), toggles().map((button) => button.getAttribute('aria-label')!.split('.')[0])]
+  }
+  assert.deepEqual(next(), ['light', 'light', Array(3).fill('Theme: Light')])
+  assert.deepEqual(next(), ['dark', 'dark', Array(3).fill('Theme: Dark')])
+  assert.deepEqual(next(), [undefined, 'system', Array(3).fill('Theme: System')])
+
+  const room = await createRoom()
+  const chosen = await openPage(room.read_link, '', (window) => window.localStorage.setItem('parley:theme', 'dark'))
+  assert.equal(chosen.window.document.documentElement.dataset.theme, 'dark')
+  await until(() => chosen.window.document.querySelector('.account-row .theme-toggle')?.getAttribute('aria-label')?.startsWith('Theme: Dark'))
+  const unknown = await openPage(room.read_link, '', (window) => window.localStorage.setItem('parley:theme', 'pink'))
+  assert.equal(unknown.window.document.documentElement.dataset.theme, undefined)
+})
+
+test('the stylesheets follow a chosen theme: the colors by color-scheme, and each dark drawing by both selectors', () => {
+  const style = readFileSync('public/style.css', 'utf8')
+  assert.match(style, /:root\[data-theme=light\] \{ color-scheme: light; \}/)
+  assert.match(style, /:root\[data-theme=dark\] \{ color-scheme: dark; \}/)
+  let rules = 0
+  for (const file of ['style', 'board', 'access', 'welcome']) {
+    const css = readFileSync(`public/${file}.css`, 'utf8')
+    for (const [, block] of css.matchAll(/prefers-color-scheme: dark\) \{\n([\s\S]*?)\n\}/g)) {
+      for (const [, selectors, declarations] of block.matchAll(/^  (.*) (\{.*\})$/gm)) {
+        rules++
+        for (const selector of selectors.split(', ')) {
+          assert.ok(selector.startsWith(':root:not([data-theme=light]) '), `${file}: ${selector}`)
+          // The same rule applies when the person chose dark on a light system.
+          assert.ok(css.includes(`${selectors.replaceAll(':root:not([data-theme=light])', ':root[data-theme=dark]')} ${declarations}`), `${file}: ${selector}`)
+        }
+      }
+    }
+  }
+  assert.equal(rules, 7)
+})
+
+test('page: a signed-in person who opens a shared link sees the name of the account, not Guest', async () => {
+  const room = await createRoom()
+  const { window } = await openPage(room.participate_link, (await signIn('Vera')).cookie)
+  const { document } = window
+  await until(() => document.getElementById('my-name')!.textContent === 'Vera')
+  assert.equal(document.querySelector<HTMLInputElement>('#write [name=person_name]')!.value, 'Vera')
+  const guest = await openPage(room.participate_link)
+  await until(() => !guest.window.document.getElementById('write')!.hidden)
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  assert.equal(guest.window.document.getElementById('my-name')!.textContent, 'Guest')
 })
