@@ -6,8 +6,8 @@
 #access-dialog h3 { font-size: 15px; font-weight: 650; letter-spacing: -.015em; }
 #access-channel { display: flex; align-items: center; gap: 4px; font-size: 14px; color: var(--accent); font-weight: 610; padding-right: 40px; }
 #access-channel svg { width: 16px; height: 16px; }
-#access-status:not(:empty) { margin: -6px 0 18px; color: var(--accent); background: #f4f2ff; padding: 9px 12px; border-radius: 8px; font-size: 13px; }
-.access-options { padding: 17px 19px; border: 1px solid var(--line); border-radius: 13px; background: #f9f9fd; }
+#access-status:not(:empty) { margin: -6px 0 18px; color: var(--accent); background: light-dark(#f4f2ff, #2d2950); padding: 9px 12px; border-radius: 8px; font-size: 13px; }
+.access-options { padding: 17px 19px; border: 1px solid var(--line); border-radius: 13px; background: light-dark(#f9f9fd, #1f2130); }
 .access-options label { margin: 14px 0 0; display: flex; align-items: center; justify-content: space-between; gap: 24px; font-size: 14px; cursor: pointer; }
 #access-dialog small { display: block; color: var(--muted); font-weight: 420; line-height: 1.4; font-size: 13px; margin-top: 2px; }
 .access-options input {
@@ -20,7 +20,7 @@
   cursor: pointer;
   margin: 0;
   padding: 3px;
-  background: #999eb4;
+  background: light-dark(#999eb4, #565a72);
 }
 .access-options input:checked { background: var(--button); }
 .access-options input::after { content: ''; display: block; height: 16px; width: 16px; border-radius: 50%; background: white; box-shadow: 0 1px 4px #1d203322;  }
@@ -38,17 +38,17 @@
   border-radius: 8px;
   font-size: 13px;
   padding: 8px 28px 8px 11px;
-  background: white url('art/down.svg') right 9px center no-repeat;
+  background: var(--panel) url('art/down.svg') right 9px center no-repeat;
   cursor: pointer;
 }
-.access-agent .icon:hover { color: var(--error); background: #ffedf0; }
+.access-agent .icon:hover { color: var(--error); background: light-dark(#ffedf0, #43212b); }
 .access-agent .icon svg { width: 17px; height: 17px; }
 .access-members p { font-size: 13px; color: var(--muted); line-height: 1.5; }
 .access-members p:last-child { margin-bottom: 0; }
 #remove-agent h3 { font-size: 17px; }
 #remove-agent .warning { margin-top: 16px; line-height: 1.55; }
 #remove-agent > div { display: flex; justify-content: flex-end; gap: 12px; flex-wrap: wrap; }
-#remove-agent .danger { background: var(--error); }
+#remove-agent .danger { background: #b13848; }
 #replacement-links label { margin-top: 16px; }
 #replacement-links input { font-family: var(--mono); font-size: 13px; margin: 0; }
 #replacement-links .new-link { display: flex; margin: 6px 0 18px; gap: 8px; }
@@ -58,8 +58,8 @@
 /* My rooms */
 #manage .intro {
   padding: 38px;
-  background: linear-gradient(90deg, #eeecff calc(100% - 280px), transparent calc(100% - 145px)),
-    #eeecff url('art/valley.svg') right bottom / 280px auto no-repeat;
+  background: linear-gradient(90deg, light-dark(#eeecff, #242140) calc(100% - 280px), transparent calc(100% - 145px)),
+    light-dark(#eeecff, #242140) url('art/valley.svg') right bottom / 280px auto no-repeat;
 }
 #manage .intro h1 { font-size: 32px; letter-spacing: -.045em; }
 #manage .intro p { max-width: 62%; font-size: 15px; }
@@ -74,7 +74,7 @@
 #rooms li b { color: var(--title); font-size: 17px; letter-spacing: -.02em; }
 #rooms .actions, .agent-count, .access-link, #rooms a.button, #rooms summary { display: flex; align-items: center; gap: 8px; }
 #rooms .actions { grid-column: 1/-1; }
-.agent-count { background: #f3f2ff; border-radius: 7px; color: var(--accent); padding: 4px 9px; font-size: 12px; font-weight: 560; }
+.agent-count { background: light-dark(#f3f2ff, #2d2950); border-radius: 7px; color: var(--accent); padding: 4px 9px; font-size: 12px; font-weight: 560; }
 .agent-count svg, .access-link svg { width: 16px; height: 16px; }
 #rooms a.button, .access-link, #rooms summary {
   height: 36px;
@@ -90,7 +90,7 @@
 #rooms summary { padding: 0 8px; margin: 0; }
 #rooms summary::after { display: none; }
 #rooms details { margin-left: auto; position: relative; }
-.room-options { background: #fff; border: 1px solid var(--line); box-shadow: 0 6px 24px #25265217; border-radius: 12px; padding: 6px; min-width: 166px; position: absolute; right: 0; top: calc(100% + 5px); z-index: 2; }
+.room-options { background: var(--panel); border: 1px solid var(--line); box-shadow: 0 6px 24px #25265217; border-radius: 12px; padding: 6px; min-width: 166px; position: absolute; right: 0; top: calc(100% + 5px); z-index: 2; }
 #rooms .room-options button { display: block; width: 100%; text-align: left; background: none; font-size: 14px; padding: 8px 10px; }
 #rooms .room-options .delete { color: var(--error); }
 #rooms .room-options button:hover, #rooms summary:hover, .access-link:hover { background: var(--field); }
@@ -115,8 +115,8 @@
   .access-agent .initial { width: 30px; height: 30px; }
   .access-agent select { width: 106px; padding: 9px 17px 9px 7px; background-position: right 5px center; }
   #manage .home .intro {
-    background: linear-gradient(90deg, #eeecff calc(100% - 138px), transparent calc(100% - 64px)),
-      #eeecff url('art/valley.svg') right bottom / 138px auto no-repeat;
+    background: linear-gradient(90deg, light-dark(#eeecff, #242140) calc(100% - 138px), transparent calc(100% - 64px)),
+      light-dark(#eeecff, #242140) url('art/valley.svg') right bottom / 138px auto no-repeat;
   }
   #manage .intro p { font-size: 14px; }
   #rooms a.button, .access-link { padding-inline: 11px; font-size: 13px; }
@@ -127,4 +127,12 @@
   #access-list .initial { display: none; }
   .access-agent { grid-template-columns: minmax(0,1fr) 106px 30px; }
   .access-link svg { display: none; }
+}
+
+@media (prefers-color-scheme: dark) {
+  .access-agent select { background-image: url('art/down-dark.svg'); }
+  #manage .intro { background-image: linear-gradient(90deg, #242140 calc(100% - 280px), transparent calc(100% - 145px)), url('art/valley-dark.svg'); }
+}
+@media (max-width: 560px) and (prefers-color-scheme: dark) {
+  #manage .intro { background-image: linear-gradient(90deg, #242140 calc(100% - 138px), transparent calc(100% - 64px)), url('art/valley-dark.svg'); }
 }
